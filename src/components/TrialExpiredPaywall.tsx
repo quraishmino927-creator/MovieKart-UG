@@ -87,8 +87,8 @@ export const TrialExpiredPaywall: React.FC<TrialExpiredPaywallProps> = ({
 
             <p className="text-xs sm:text-sm text-gray-400 max-w-lg mx-auto">
               {isExpired
-                ? `Hi ${currentUser?.name || 'Member'}, your 30-day free trial ended on ${
-                    currentUserTrialInfo?.trialEndFormatted || ''
+                ? `Hi ${currentUser?.name || 'Member'}, your 14-day free trial ended on ${
+                    currentUserTrialInfo?.trialEndOrdinalFormatted || currentUserTrialInfo?.trialEndFormatted || ''
                   }. Choose a plan below with MTN MoMo or Airtel Money to unlock all Movies, TV Shows & Live TV.`
                 : `You have ${currentUserTrialInfo?.daysLeft ?? 0} days left in your free trial (until ${
                     currentUserTrialInfo?.trialEndFormatted || ''

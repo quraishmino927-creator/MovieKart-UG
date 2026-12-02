@@ -36,7 +36,38 @@ export const VJ_FILTER_OPTIONS = [
 
 export type VJFilter = (typeof VJ_FILTER_OPTIONS)[number];
 
-export type ContentMode = 'movies' | 'tvshows' | 'livetv';
+export const MUSIC_VIDEO_CATEGORIES = [
+  'Ugandan',
+  'Gospel',
+  'Afrobeat',
+  'Zouk',
+  'Hip Hop',
+  'Oldies',
+  'Comedy Music',
+] as const;
+
+export const MUSIC_CATEGORIES = ['All', ...MUSIC_VIDEO_CATEGORIES] as const;
+
+export type MusicCategory = (typeof MUSIC_VIDEO_CATEGORIES)[number];
+export type MusicCategoryFilter = (typeof MUSIC_CATEGORIES)[number];
+
+export interface MusicVideo {
+  id: string;
+  title: string;
+  artist: string;
+  thumbnailUrl: string;
+  videoUrl: string;
+  category: MusicCategory;
+  duration: string;
+  viewsCount: number;
+  likesCount: number;
+  likedByUsers?: Record<string, boolean>;
+  createdAt?: number;
+  createdBy?: string;
+  createdByEmail?: string;
+}
+
+export type ContentMode = 'movies' | 'tvshows' | 'livetv' | 'music';
 
 export type TrialStatus = 'Free Trial' | 'Paid' | 'Expired';
 
@@ -183,6 +214,11 @@ export interface PlayableItem {
   vjTracks?: VJTrack[];
   fileSizeMb?: number;
   isTrailer?: boolean;
+  isMusicVideo?: boolean;
+  musicVideoId?: string;
+  artist?: string;
+  musicCategory?: MusicCategory;
+  duration?: string;
   offlineOnly?: boolean;
   startTime?: number; // timestamp in seconds to resume playback from
 }
@@ -265,10 +301,20 @@ export interface UserAccount {
   trialStatus?: TrialStatus;
   isPaid?: boolean;
   paidAt?: number;
+  paidUntil?: number;
   momoProvider: 'MTN Mobile Money' | 'Airtel Money';
   storageUsedMb: number;
   downloadsCount: number;
   moviesWatchedCount?: number;
 }
 
-export type ActiveTab = 'home' | 'livetv' | 'search' | 'watchlist' | 'downloads' | 'profile' | 'admin' | 'poster';
+export type ActiveTab =
+  | 'home'
+  | 'livetv'
+  | 'music'
+  | 'search'
+  | 'watchlist'
+  | 'downloads'
+  | 'profile'
+  | 'admin'
+  | 'poster';

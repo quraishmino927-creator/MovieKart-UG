@@ -20,9 +20,15 @@ import {
   Smartphone,
   AlertCircle,
   RefreshCw,
-  Check
+  Check,
+  Heart,
+  Share2,
+  SkipForward,
+  Music,
+  Eye,
+  Clock
 } from 'lucide-react';
-import { VJTrack } from '../types';
+import { VJTrack, MusicVideo } from '../types';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
   getOfflineVideoRecord,
@@ -50,7 +56,11 @@ export const VideoPlayerModal: React.FC = () => {
     startDownload,
     getDownloadStatus,
     movies,
+    musicVideos,
     playMovie,
+    playMusicVideo,
+    toggleLikeMusicVideo,
+    isMusicVideoLiked,
     updateWatchProgress,
     showToast
   } = useMovieContext();
@@ -93,10 +103,11 @@ export const VideoPlayerModal: React.FC = () => {
   const [playbackError, setPlaybackError] = useState<string>('');
   const [seekFeedback, setSeekFeedback] = useState<'back' | 'forward' | null>(null);
 
-  // VJ commentary & end state
+  // VJ commentary, music auto-next & end state
   const [showVJCommentary, setShowVJCommentary] = useState<boolean>(true);
   const [currentVJQuote, setCurrentVJQuote] = useState<string>('');
   const [hasEnded, setHasEnded] = useState<boolean>(false);
+  const [autoPlayCountdown, setAutoPlayCountdown] = useState<number | null>(null);
   const [activeVJTrack, setActiveVJTrack] = useState<VJTrack | null>(selectedVJTrack);
 
   // Offline blob lookup
@@ -115,6 +126,7 @@ export const VideoPlayerModal: React.FC = () => {
   useEffect(() => {
     if (!item) return;
     setHasEnded(false);
+    setAutoPlayCountdown(null);
     setPlaybackError('');
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
@@ -433,6 +445,91 @@ export const VideoPlayerModal: React.FC = () => {
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
+  const isMusicVideo = Boolean(item?.isMusicVideo);
+  const currentMusicVideo: MusicVideo | undefined = isMusicVideo
+    ? musicVideos.find((mv) => mv.id === (item?.musicVideoId || item?.id))
+    : undefined;
+
+  const nextUpMusicVideos: MusicVideo[] = React.useMemo(() => {
+    if (!isMusicVideo || !item) return [];
+    const currentId = item.musicVideoId || item.id;
+    const currentArtist = (currentMusicVideo?.artist || item.artist || '').toLowerCase();
+    const currentCategory = currentMusicVideo?.category || item.musicCategory;
+
+    return musicVideos
+      .filter((mv) => mv.id !== currentId)
+      .sort((a, b) => {
+        const score = (mv: MusicVideo) => {
+          let pts = 0;
+          if (currentArtist && mv.artist.toLowerCase() === currentArtist) pts += 4;
+          if (currentCategory && mv.category === currentCategory) pts += 2;
+          return pts;
+        };
+        const diff = score(b) - score(a);
+        if (diff !== 0) return diff;
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      })
+      .slice(0, 5);
+  }, [isMusicVideo, item?.id, item?.musicVideoId, item?.artist, item?.musicCategory, currentMusicVideo, musicVideos]);
+
+  // YouTube-style auto-play next countdown when a Music Video finishes
+  useEffect(() => {
+    if (!hasEnded || !isMusicVideo || nextUpMusicVideos.length === 0) {
+      setAutoPlayCountdown(null);
+      return;
+    }
+    setAutoPlayCountdown(5);
+  }, [hasEnded, isMusicVideo, item?.id, nextUpMusicVideos.length]);
+
+  useEffect(() => {
+    if (autoPlayCountdown === null) return;
+    if (autoPlayCountdown <= 0) {
+      const nextSong = nextUpMusicVideos[0];
+      setAutoPlayCountdown(null);
+      if (nextSong) {
+        setHasEnded(false);
+        playMusicVideo(nextSong);
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAutoPlayCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [autoPlayCountdown, nextUpMusicVideos, playMusicVideo]);
+
+  const handleShareMusicVideo = async () => {
+    if (!item) return;
+    const songTitle = currentMusicVideo?.title || item.title;
+    const artistName = currentMusicVideo?.artist || item.artist || '';
+    const shareUrl = typeof window !== 'undefined' ? window.location.origin : 'https://moviekartug.netlify.app';
+    const shareText = `Watch "${songTitle}" by ${artistName} on MovieKart UG`;
+
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `${songTitle} - ${artistName} | MovieKart UG`,
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch {
+      // Fall back to clipboard copy if user dismissed native share or unsupported
+    }
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(`${shareText} — ${shareUrl}`);
+        showToast('Song link copied! Share with your friends.');
+        return;
+      }
+    } catch {
+      // Fallback toast
+    }
+    showToast(`Share: ${shareText}`);
+  };
+
   const parentMovie = item
     ? item.movieId
       ? movies.find((m) => m.id === item.movieId)
@@ -440,7 +537,7 @@ export const VideoPlayerModal: React.FC = () => {
     : undefined;
 
   const saveProgress = (time: number, totalDuration?: number) => {
-    if (!item || item.isTrailer || time < 5) return;
+    if (!item || item.isTrailer || item.isMusicVideo || time < 5) return;
     const dur = totalDuration || videoRef.current?.duration || 1;
     if (!Number.isFinite(dur) || dur <= 0) return;
 
@@ -709,20 +806,32 @@ export const VideoPlayerModal: React.FC = () => {
   const playedPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const bufferedPercent = duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0;
 
+  const showDesktopMusicPanel = isMusicVideo && !isMobileViewport && !isFullscreen && !forcedLandscape;
+  const showPortraitPanel = isPortraitPhone && !forcedLandscape;
+  const isMusicLiked = isMusicVideo ? isMusicVideoLiked(item.musicVideoId || item.id) : false;
+  const currentMusicLikesCount = Math.max(0, currentMusicVideo?.likesCount || 0);
+  const currentMusicViewsCount = Math.max(0, currentMusicVideo?.viewsCount || 0);
+
   // Root container:
   // - If CSS forcedLandscape is active on a portrait phone, rotate 90deg to fill 100dvh x 100vw edge-to-edge.
+  // - If desktop music video (not fullscreen), allow vertical scrolling so Title, Artist, Like, Share & Next Up appear below video.
   // - Otherwise fill full 100vw x 100dvh with z-[100] above everything (no header/bottom nav visible).
   const rootClassName =
     forcedLandscape && isPortraitPhone
       ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rotate-90 w-[100dvh] h-[100vw] z-[100] bg-black flex flex-col overflow-hidden select-none'
-      : 'fixed inset-0 w-screen h-[100dvh] z-[100] bg-black flex flex-col overflow-hidden select-none';
+      : showDesktopMusicPanel
+        ? 'fixed inset-0 w-screen h-[100dvh] z-[100] bg-[#070709] flex flex-col overflow-y-auto select-none'
+        : 'fixed inset-0 w-screen h-[100dvh] z-[100] bg-black flex flex-col overflow-hidden select-none';
 
   // Video stage:
-  // - In landscape / fullscreen: 100% width x 100% height (fills entire 100vw x 100vh viewport, NO huge bars).
-  // - In portrait phone fallback: 100% width 16:9 pinned cleanly at the TOP, with movie title + rotate + controls below.
-  const stageClassName = isLandscapeView
-    ? 'relative w-full h-full flex-1 bg-black flex items-center justify-center overflow-hidden'
-    : 'relative w-full aspect-video bg-black flex items-center justify-center overflow-hidden shrink-0';
+  // - In mobile landscape / fullscreen: 100% width x 100% height (fills entire 100vw x 100vh viewport, NO huge bars).
+  // - In desktop music video (non-fullscreen): large 16:9 cinema stage on top with song info & Next Up below.
+  // - In portrait phone fallback: 100% width 16:9 pinned cleanly at the TOP, with title + rotate + controls below.
+  const stageClassName = showDesktopMusicPanel
+    ? 'relative w-full h-[62vh] min-h-[340px] max-h-[640px] bg-black flex items-center justify-center overflow-hidden shrink-0'
+    : isLandscapeView
+      ? 'relative w-full h-full flex-1 bg-black flex items-center justify-center overflow-hidden'
+      : 'relative w-full aspect-video bg-black flex items-center justify-center overflow-hidden shrink-0';
 
   const renderSettingsPopover = () => (
     <div
@@ -1285,6 +1394,21 @@ export const VideoPlayerModal: React.FC = () => {
                       </button>
                     )}
 
+                    {isMusicVideo && nextUpMusicVideos.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasEnded(false);
+                          playMusicVideo(nextUpMusicVideos[0]);
+                        }}
+                        aria-label="Play Next Song"
+                        title={`Next: ${nextUpMusicVideos[0].title}`}
+                        className="p-1.5 rounded-lg bg-white/15 hover:bg-[#E50914] text-white transition-colors cursor-pointer"
+                      >
+                        <SkipForward className="w-4 h-4" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={handleFullscreenToggle}
@@ -1302,6 +1426,58 @@ export const VideoPlayerModal: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Music Video Auto-Play Next Countdown Overlay (YouTube style) */}
+            {hasEnded && isMusicVideo && nextUpMusicVideos.length > 0 && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/90 backdrop-blur-md p-5 text-center"
+              >
+                <span className="text-[11px] uppercase font-extrabold tracking-widest text-[#E50914] mb-1">
+                  {autoPlayCountdown !== null ? `Up Next in ${autoPlayCountdown}s` : 'Up Next'}
+                </span>
+                <div className="flex items-center gap-3 bg-[#14141d] border border-white/15 rounded-2xl p-3 max-w-sm w-full text-left my-2">
+                  <img
+                    src={nextUpMusicVideos[0].thumbnailUrl}
+                    alt={nextUpMusicVideos[0].title}
+                    referrerPolicy="no-referrer"
+                    className="w-20 h-14 rounded-xl object-cover bg-black shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-extrabold text-white truncate">
+                      {nextUpMusicVideos[0].title}
+                    </p>
+                    <p className="text-xs text-red-400 font-semibold truncate">
+                      {nextUpMusicVideos[0].artist}
+                    </p>
+                    <p className="text-[10px] text-gray-400 mt-0.5">
+                      {nextUpMusicVideos[0].category} · {nextUpMusicVideos[0].duration}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-center gap-2.5 mt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoPlayCountdown(null);
+                      setHasEnded(false);
+                      playMusicVideo(nextUpMusicVideos[0]);
+                    }}
+                    className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#E50914] hover:bg-red-700 text-white font-bold text-xs cursor-pointer"
+                  >
+                    <Play className="w-4 h-4 fill-white" />
+                    <span>Play Now</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAutoPlayCountdown(null)}
+                    className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 font-semibold text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Teaser Trailer End Screen */}
             {hasEnded && item.isTrailer && (
@@ -1357,176 +1533,338 @@ export const VideoPlayerModal: React.FC = () => {
         )}
       </div>
 
-      {/* PORTRAIT FALLBACK PANEL: Video stays 100% width at top, title + 1-tap Rotate + controls below */}
-      {isPortraitPhone && !forcedLandscape && (
-        <div className="flex-1 w-full bg-[#070709] border-t border-white/10 overflow-y-auto px-4 py-4 space-y-4">
-          {/* 1-Tap Rotate Phone for Best View Banner */}
-          <div className="rounded-2xl bg-[#14141d] border border-[#E50914]/40 p-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/40 flex items-center justify-center text-[#E50914] shrink-0">
-                <Smartphone className="w-5 h-5 rotate-90" />
+      {/* BELOW-VIDEO PANEL: Portrait Phone Fallback (Movies & Music) + Desktop Music Videos (Title, Artist, Like, Share, Next Up 5) */}
+      {(showPortraitPanel || showDesktopMusicPanel) && (
+        <div
+          className={`w-full bg-[#070709] border-t border-white/10 px-4 py-4 space-y-4 ${
+            showPortraitPanel ? 'flex-1 overflow-y-auto' : 'max-w-5xl mx-auto pb-10'
+          }`}
+        >
+          {/* 1-Tap Rotate Phone for Best View Banner (Portrait Phone only) */}
+          {showPortraitPanel && (
+            <div className="rounded-2xl bg-[#14141d] border border-[#E50914]/40 p-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#E50914]/15 border border-[#E50914]/40 flex items-center justify-center text-[#E50914] shrink-0">
+                  <Smartphone className="w-5 h-5 rotate-90" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-white truncate">
+                    Rotate phone for best view
+                  </p>
+                  <p className="text-[11px] text-gray-400 truncate">
+                    Tap Rotate for fullscreen landscape cinema
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-xs font-extrabold text-white truncate">
-                  Rotate phone for best view
-                </p>
-                <p className="text-[11px] text-gray-400 truncate">
-                  Tap Rotate for fullscreen landscape cinema
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleRotateToggle}
-              className="shrink-0 px-3.5 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-red-950/50 active:scale-95 transition-transform cursor-pointer"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-              <span>Rotate</span>
-            </button>
-          </div>
-
-          {/* Movie Title & MovieKart Meta */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <h1 className="text-lg font-black text-white font-['Outfit'] leading-tight">
-                {item.title}
-              </h1>
-              <span className="shrink-0 px-2 py-0.5 rounded bg-[#E50914] text-white text-[10px] font-black uppercase tracking-wider">
-                MovieKart
-              </span>
-            </div>
-            {item.subTitle && (
-              <p className="text-xs font-semibold text-red-400">{item.subTitle}</p>
-            )}
-            <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
-              {item.year && <span>{item.year}</span>}
-              <span>·</span>
-              <span className="text-white font-semibold">{selectedQuality}</span>
-              {activeVJTrack && (
-                <>
-                  <span>·</span>
-                  <span className="text-red-400 font-semibold">{activeVJTrack.name}</span>
-                </>
-              )}
-              {isPlayingLocalOffline && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600/20 text-emerald-300 text-[11px] font-bold">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Offline Playback
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Portrait Quick Controls Bar */}
-          {!isYouTube && (
-            <div className="grid grid-cols-5 gap-2">
               <button
                 type="button"
-                onClick={() => skipBySeconds(-10)}
-                className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                onClick={handleRotateToggle}
+                className="shrink-0 px-3.5 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-red-950/50 active:scale-95 transition-transform cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4" />
-                <span>-10s</span>
-              </button>
-              <button
-                type="button"
-                onClick={togglePlayPause}
-                className="py-2.5 rounded-xl bg-[#E50914] text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-              >
-                {isPlaying ? (
-                  <>
-                    <Pause className="w-4 h-4 fill-white" />
-                    <span>Pause</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4 fill-white" />
-                    <span>Play</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => skipBySeconds(10)}
-                className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-              >
-                <RotateCw className="w-4 h-4" />
-                <span>+10s</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setControlsVisible(true);
-                  setShowSettingsMenu((prev) => !prev);
-                }}
-                className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-              >
-                <Settings className="w-4 h-4" />
-                <span>{selectedQuality}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleFullscreenToggle}
-                className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-              >
-                <Maximize className="w-4 h-4" />
-                <span>Full</span>
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>Rotate</span>
               </button>
             </div>
           )}
 
-          {/* Audio Track & Download Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            {item.vjTracks && item.vjTracks.length > 1 && (
-              <select
-                value={activeVJTrack?.id || ''}
-                onChange={(e) => {
-                  const tr = item.vjTracks?.find((t) => t.id === e.target.value) || null;
-                  setActiveVJTrack(tr);
-                  showToast(`Switched audio to ${tr?.name || 'Default'}`);
-                }}
-                className="bg-[#14141d] text-xs font-semibold text-red-400 border border-white/15 rounded-xl px-3 py-2 focus:outline-none"
-              >
-                {item.vjTracks.map((tr) => (
-                  <option key={tr.id} value={tr.id}>
-                    {tr.name} ({tr.language})
-                  </option>
-                ))}
-              </select>
-            )}
+          {/* MUSIC VIDEO DETAILS, LIKE, SHARE & NEXT UP (5 RELATED SONGS) */}
+          {isMusicVideo ? (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h1 className="text-lg sm:text-xl font-black text-white font-['Outfit'] leading-tight">
+                      {currentMusicVideo?.title || item.title}
+                    </h1>
+                    <span className="shrink-0 px-2 py-0.5 rounded bg-[#E50914] text-white text-[10px] font-black uppercase tracking-wider">
+                      MovieKart Music
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-red-400">
+                    {currentMusicVideo?.artist || item.artist || item.subTitle}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400 tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      <Eye className="w-3.5 h-3.5 text-[#E50914]" />
+                      <span>
+                        {currentMusicViewsCount.toLocaleString()}{' '}
+                        {currentMusicViewsCount === 1 ? 'view' : 'views'}
+                      </span>
+                    </span>
+                    <span>·</span>
+                    <span>{currentMusicVideo?.category || item.musicCategory || 'Music'}</span>
+                    {(currentMusicVideo?.duration || item.duration) && (
+                      <>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {currentMusicVideo?.duration || item.duration}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
 
-            {!isDownloaded && !isYouTube && !item.isTrailer && (
-              <button
-                type="button"
-                onClick={() =>
-                  startDownload({
-                    id: item.id,
-                    title: item.title,
-                    genre: 'Stream',
-                    posterUrl: item.posterUrl,
-                    videoUrl: item.videoUrl,
-                    fileSizeMb: item.fileSizeMb
-                  })
-                }
-                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download Offline</span>
-              </button>
-            )}
+                {/* Like, Share & Back Buttons */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void toggleLikeMusicVideo(item.musicVideoId || item.id)}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold border transition-all active:scale-95 cursor-pointer ${
+                      isMusicLiked
+                        ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/30'
+                        : 'bg-[#14141d] hover:bg-white/10 text-white border-white/15'
+                    }`}
+                  >
+                    <Heart className={`w-4 h-4 ${isMusicLiked ? 'fill-white text-white' : 'text-[#E50914]'}`} />
+                    <span>{isMusicLiked ? 'Liked' : 'Like'}</span>
+                    <span className="tabular-nums opacity-90">({currentMusicLikesCount.toLocaleString()})</span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={handleExitPlayer}
-              className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back to Movies</span>
-            </button>
-          </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleShareMusicVideo()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14141d] hover:bg-white/10 text-white border border-white/15 text-xs font-bold transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4 text-red-400" />
+                    <span>Share</span>
+                  </button>
 
-          {parentMovie?.synopsis && (
-            <p className="text-xs text-gray-400 leading-relaxed">{parentMovie.synopsis}</p>
+                  <button
+                    type="button"
+                    onClick={handleExitPlayer}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-300 text-xs font-semibold cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Back</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Next Up List (5 Related Songs — Auto-Plays Next) */}
+              <div className="pt-3 border-t border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-extrabold text-white font-['Outfit'] flex items-center gap-2">
+                    <Music className="w-4 h-4 text-[#E50914]" />
+                    <span>Next Up</span>
+                  </h2>
+                  <span className="text-[11px] font-semibold text-gray-400">
+                    Auto-play ON
+                  </span>
+                </div>
+
+                {nextUpMusicVideos.length === 0 ? (
+                  <p className="text-xs text-gray-400 py-3">
+                    Add more music videos in Admin to queue related songs automatically.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {nextUpMusicVideos.map((song, idx) => (
+                      <button
+                        key={song.id}
+                        type="button"
+                        onClick={() => {
+                          setAutoPlayCountdown(null);
+                          setHasEnded(false);
+                          playMusicVideo(song);
+                        }}
+                        className="w-full flex items-center gap-3 p-2 rounded-xl bg-[#121219] hover:bg-[#1a1a25] border border-white/5 hover:border-white/20 transition-all text-left cursor-pointer group"
+                      >
+                        <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-[#181822] shrink-0">
+                          {song.thumbnailUrl ? (
+                            <img
+                              src={song.thumbnailUrl}
+                              alt={song.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-[#1c1015]">
+                              <Music className="w-5 h-5 text-[#E50914]" />
+                            </div>
+                          )}
+                          <span className="absolute bottom-1 right-1 bg-black/85 text-white text-[9px] font-bold px-1.5 py-0.5 rounded tabular-nums">
+                            {song.duration || '3:30'}
+                          </span>
+                          {idx === 0 && (
+                            <span className="absolute top-1 left-1 bg-[#E50914] text-white text-[8px] font-black uppercase px-1.5 py-0.5 rounded">
+                              Up Next
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-bold text-white group-hover:text-red-400 transition-colors line-clamp-1 font-['Outfit']">
+                            {song.title}
+                          </p>
+                          <p className="text-[11px] font-semibold text-red-400 truncate mt-0.5">
+                            {song.artist}
+                          </p>
+                          <div className="flex items-center gap-2 text-[10px] text-gray-400 mt-1 tabular-nums">
+                            <span>{song.category}</span>
+                            <span>·</span>
+                            <span>
+                              {Math.max(0, song.viewsCount || 0).toLocaleString()}{' '}
+                              {(song.viewsCount || 0) === 1 ? 'view' : 'views'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="w-8 h-8 rounded-full bg-white/5 group-hover:bg-[#E50914] text-white flex items-center justify-center shrink-0 transition-colors">
+                          <Play className="w-3.5 h-3.5 fill-white translate-x-0.5" />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Movie Title & MovieKart Meta */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h1 className="text-lg font-black text-white font-['Outfit'] leading-tight">
+                    {item.title}
+                  </h1>
+                  <span className="shrink-0 px-2 py-0.5 rounded bg-[#E50914] text-white text-[10px] font-black uppercase tracking-wider">
+                    MovieKart
+                  </span>
+                </div>
+                {item.subTitle && (
+                  <p className="text-xs font-semibold text-red-400">{item.subTitle}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+                  {item.year && <span>{item.year}</span>}
+                  <span>·</span>
+                  <span className="text-white font-semibold">{selectedQuality}</span>
+                  {activeVJTrack && (
+                    <>
+                      <span>·</span>
+                      <span className="text-red-400 font-semibold">{activeVJTrack.name}</span>
+                    </>
+                  )}
+                  {isPlayingLocalOffline && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600/20 text-emerald-300 text-[11px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Offline Playback
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Portrait Quick Controls Bar */}
+              {!isYouTube && (
+                <div className="grid grid-cols-5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => skipBySeconds(-10)}
+                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>-10s</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    className="py-2.5 rounded-xl bg-[#E50914] text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                  >
+                    {isPlaying ? (
+                      <>
+                        <Pause className="w-4 h-4 fill-white" />
+                        <span>Pause</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-4 h-4 fill-white" />
+                        <span>Play</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => skipBySeconds(10)}
+                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                  >
+                    <RotateCw className="w-4 h-4" />
+                    <span>+10s</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setControlsVisible(true);
+                      setShowSettingsMenu((prev) => !prev);
+                    }}
+                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4" />
+                    <span>{selectedQuality}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFullscreenToggle}
+                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                  >
+                    <Maximize className="w-4 h-4" />
+                    <span>Full</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Audio Track & Download Actions */}
+              <div className="flex flex-wrap items-center gap-2">
+                {item.vjTracks && item.vjTracks.length > 1 && (
+                  <select
+                    value={activeVJTrack?.id || ''}
+                    onChange={(e) => {
+                      const tr = item.vjTracks?.find((t) => t.id === e.target.value) || null;
+                      setActiveVJTrack(tr);
+                      showToast(`Switched audio to ${tr?.name || 'Default'}`);
+                    }}
+                    className="bg-[#14141d] text-xs font-semibold text-red-400 border border-white/15 rounded-xl px-3 py-2 focus:outline-none"
+                  >
+                    {item.vjTracks.map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        {tr.name} ({tr.language})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {!isDownloaded && !isYouTube && !item.isTrailer && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startDownload({
+                        id: item.id,
+                        title: item.title,
+                        genre: 'Stream',
+                        posterUrl: item.posterUrl,
+                        videoUrl: item.videoUrl,
+                        fileSizeMb: item.fileSizeMb
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Offline</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleExitPlayer}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back to Movies</span>
+                </button>
+              </div>
+
+              {parentMovie?.synopsis && (
+                <p className="text-xs text-gray-400 leading-relaxed">{parentMovie.synopsis}</p>
+              )}
+            </>
           )}
         </div>
       )}

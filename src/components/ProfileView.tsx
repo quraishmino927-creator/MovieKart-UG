@@ -1,8 +1,17 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { useMovieContext } from '../context/MovieContext';
 import { AuthScreen } from './AuthScreen';
 import { PWAInstallButton } from './PWAInstallButton';
-import { auth, uploadFileToStorage } from '../lib/firebase';
+import { SubscriptionLockedModal } from './SubscriptionLockedModal';
+import { auth, db, uploadFileToStorage } from '../lib/firebase';
+import {
+  TRIAL_DURATION_DAYS,
+  PAID_CYCLE_DAYS,
+  MS_PER_DAY,
+  formatOrdinalDate,
+  getTrialCountdownParts
+} from '../lib/trial';
 import {
   Edit3,
   LogOut,
@@ -22,7 +31,11 @@ import {
   MessageCircle,
   ExternalLink,
   AtSign,
-  ArrowRight
+  ArrowRight,
+  Clock,
+  CheckCircle2,
+  Crown,
+  AlertTriangle
 } from 'lucide-react';
 
 // Built-in SVG data-URI preset avatars (zero external URL failures)
@@ -160,12 +173,172 @@ export const ProfileView: React.FC = () => {
   const [savingProfile, setSavingProfile] = useState(false);
   const [editError, setEditError] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
+  const [showSubscribeModal, setShowSubscribeModal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Live 1-second clock for Profile countdown (ticks every 1000ms without page refresh)
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Read trialEndDate ONCE from Firestore users/{userId} — NEVER recalculate today + 14 days on page load
+  const [firestoreTrialState, setFirestoreTrialState] = useState<{
+    userId: string;
+    trialStartDate: number | null;
+    trialEndDate: number | null;
+    isPaid: boolean;
+    paidUntil: number | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid) {
+      setFirestoreTrialState(null);
+      return;
+    }
+    let cancelled = false;
+
+    const toMs = (v: unknown): number => {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+      if (v && typeof v === 'object' && 'toMillis' in v && typeof (v as { toMillis: () => number }).toMillis === 'function') {
+        return (v as { toMillis: () => number }).toMillis();
+      }
+      if (typeof v === 'string') {
+        const parsed = Date.parse(v);
+        return Number.isNaN(parsed) ? 0 : parsed;
+      }
+      return 0;
+    };
+
+    getDoc(doc(db, 'users', uid))
+      .then((snap) => {
+        if (cancelled) return;
+        if (!snap.exists()) {
+          const fallbackStart = currentUser.trialStartDate || currentUser.createdAt || Date.now();
+          const fallbackEnd = currentUser.trialEndDate || fallbackStart + TRIAL_DURATION_DAYS * MS_PER_DAY;
+          setFirestoreTrialState({
+            userId: uid,
+            trialStartDate: fallbackStart,
+            trialEndDate: fallbackEnd,
+            isPaid: Boolean(currentUser.isPaid || currentUser.trialStatus === 'Paid'),
+            paidUntil: currentUser.paidUntil || (currentUser.paidAt ? currentUser.paidAt + PAID_CYCLE_DAYS * MS_PER_DAY : null),
+          });
+          return;
+        }
+
+        const data = snap.data() as Record<string, unknown>;
+        const savedStart = toMs(data.trialStartDate) || toMs(data.createdAt) || currentUser.trialStartDate || Date.now();
+        const savedEnd = toMs(data.trialEndDate);
+        const finalEnd = savedEnd || currentUser.trialEndDate || savedStart + TRIAL_DURATION_DAYS * MS_PER_DAY;
+
+        // If older Firestore document was missing trialEndDate, persist it ONCE so it stays immutable
+        if (!savedEnd) {
+          setDoc(
+            doc(db, 'users', uid),
+            {
+              trialStartDate: savedStart,
+              trialEndDate: finalEnd,
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+
+        const paidFlag = data.isPaid === true || data.trialStatus === 'Paid';
+        const paidAtMs = toMs(data.paidAt) || currentUser.paidAt || 0;
+        const paidUntilMs =
+          toMs(data.paidUntil) ||
+          toMs(data.subscriptionEndDate) ||
+          currentUser.paidUntil ||
+          (paidAtMs ? paidAtMs + PAID_CYCLE_DAYS * MS_PER_DAY : finalEnd);
+
+        setFirestoreTrialState({
+          userId: uid,
+          trialStartDate: savedStart,
+          trialEndDate: finalEnd,
+          isPaid: paidFlag,
+          paidUntil: paidUntilMs,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const fallbackStart = currentUser.trialStartDate || currentUser.createdAt || Date.now();
+        const fallbackEnd = currentUser.trialEndDate || fallbackStart + TRIAL_DURATION_DAYS * MS_PER_DAY;
+        setFirestoreTrialState({
+          userId: uid,
+          trialStartDate: fallbackStart,
+          trialEndDate: fallbackEnd,
+          isPaid: Boolean(currentUser.isPaid || currentUser.trialStatus === 'Paid'),
+          paidUntil: currentUser.paidUntil || (currentUser.paidAt ? currentUser.paidAt + PAID_CYCLE_DAYS * MS_PER_DAY : null),
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
 
   // If user is NOT logged in, show real Login / Sign Up experience (never fake profile)
   if (!currentUser) {
     return <AuthScreen />;
   }
+
+  // Resolve immutable trialEndDate & paid status (Firestore read-once takes precedence over local cache)
+  const syncedState = firestoreTrialState?.userId === currentUser.id ? firestoreTrialState : null;
+  const isUserPaid =
+    syncedState?.isPaid || currentUser.isPaid === true || currentUser.trialStatus === 'Paid';
+  const savedTrialStartDate =
+    syncedState?.trialStartDate ||
+    currentUser.trialStartDate ||
+    currentUser.createdAt ||
+    Date.now();
+  const savedTrialEndDate =
+    syncedState?.trialEndDate ||
+    currentUser.trialEndDate ||
+    savedTrialStartDate + TRIAL_DURATION_DAYS * MS_PER_DAY;
+  const totalTrialDurationMs = Math.max(
+    MS_PER_DAY,
+    savedTrialEndDate - savedTrialStartDate > 0
+      ? savedTrialEndDate - savedTrialStartDate
+      : TRIAL_DURATION_DAYS * MS_PER_DAY
+  );
+  const countdown = getTrialCountdownParts(savedTrialEndDate, nowMs, totalTrialDurationMs);
+  const isTrialEnded = !isUserPaid && (currentUser.trialStatus === 'Expired' || countdown.isExpired);
+
+  const activePaidUntilMs =
+    syncedState?.paidUntil ||
+    currentUser.paidUntil ||
+    (currentUser.paidAt ? currentUser.paidAt + PAID_CYCLE_DAYS * MS_PER_DAY : savedTrialEndDate);
+
+  // Progress bar color rules: Green 14-8 days, Yellow 7-2 days, Red + flashing at 1 day left
+  const daysRemaining = countdown.daysLeftCeil;
+  const progressBarTone =
+    daysRemaining >= 8
+      ? {
+          progressClass:
+            '[&::-webkit-progress-value]:bg-[#25D366] [&::-moz-progress-bar]:bg-[#25D366]',
+          badgeClass: 'bg-[#25D366]/15 text-[#25D366] border-[#25D366]/35',
+          cardBorder: 'border-[#25D366]/30',
+          statusLabel: 'Active Free Trial',
+        }
+      : daysRemaining >= 2
+        ? {
+            progressClass:
+              '[&::-webkit-progress-value]:bg-amber-400 [&::-moz-progress-bar]:bg-amber-400',
+            badgeClass: 'bg-amber-400/15 text-amber-300 border-amber-400/40',
+            cardBorder: 'border-amber-400/35',
+            statusLabel: 'Ending Soon',
+          }
+        : {
+            progressClass:
+              '[&::-webkit-progress-value]:bg-[#E50914] [&::-moz-progress-bar]:bg-[#E50914] animate-pulse',
+            badgeClass: 'bg-[#E50914]/20 text-red-300 border-[#E50914]/50 animate-pulse',
+            cardBorder: 'border-[#E50914]/50',
+            statusLabel: 'Final Day Left',
+          };
 
   const savedMovies = movies.filter((m) => watchlist.includes(m.id));
   const savedShows = tvShows.filter((s) => watchlist.includes(s.id));
@@ -261,6 +434,152 @@ export const ProfileView: React.FC = () => {
           <span>Log Out</span>
         </button>
       </div>
+
+      {/* PROFILE PAGE TOP CARD — "Your Free Trial" (LIVE 14-DAY COUNTDOWN — PROFILE PAGE ONLY) */}
+      <section
+        className={`relative overflow-hidden p-4 sm:p-6 rounded-3xl bg-gradient-to-br from-[#11131a] via-[#101116] to-[#0b0b10] border shadow-2xl ${
+          isUserPaid
+            ? 'border-[#25D366]/40'
+            : isTrialEnded
+              ? 'border-[#E50914]/55'
+              : progressBarTone.cardBorder
+        }`}
+      >
+        {isUserPaid ? (
+          /* PAID STATE: Hide countdown completely, show "Subscribed - Active Until [date]" */
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-[#25D366]/15 border border-[#25D366]/40 flex items-center justify-center text-[#25D366] shrink-0">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base sm:text-lg font-extrabold text-white font-['Outfit']">
+                    Subscribed - Active Until {formatOrdinalDate(activePaidUntilMs)}
+                  </h2>
+                </div>
+                <p className="text-xs text-emerald-300 font-semibold mt-0.5">
+                  {currentUser.subscription === 'Free Pass' ? 'MovieKart VIP' : currentUser.subscription} · Unlimited Movies, TV Shows, Live TV &amp; Music Videos
+                </p>
+              </div>
+            </div>
+            <span className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#25D366]/15 border border-[#25D366]/40 text-[#25D366] text-xs font-extrabold shrink-0">
+              <Crown className="w-3.5 h-3.5" />
+              <span>ACTIVE MEMBER</span>
+            </span>
+          </div>
+        ) : isTrialEnded ? (
+          /* EXPIRED STATE (0): Show "Trial Ended" + Big Green "Subscribe Now" button */
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-[#E50914]/15 border border-[#E50914]/45 flex items-center justify-center text-[#E50914] shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <span className="inline-block px-2 py-0.5 rounded bg-[#E50914]/20 border border-[#E50914]/40 text-[10px] font-extrabold uppercase tracking-wider text-red-300">
+                  Your Free Trial
+                </span>
+                <h2 className="text-xl sm:text-2xl font-black text-white font-['Outfit']">
+                  Trial Ended
+                </h2>
+                <p className="text-xs text-gray-300">
+                  Expired on <span className="text-white font-semibold">{formatOrdinalDate(savedTrialEndDate)}</span>. Playback is paused until you subscribe.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSubscribeModal(true)}
+              className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-black text-sm sm:text-base shadow-xl shadow-[#25D366]/25 flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shrink-0"
+            >
+              <Crown className="w-5 h-5" />
+              <span>Subscribe Now</span>
+            </button>
+          </div>
+        ) : (
+          /* ACTIVE FREE TRIAL: Live ticking 4-box single row [DAYS] | [HOURS] | [MINUTES] | [SECONDS] */
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-[#E50914]/15 border border-[#E50914]/35 flex items-center justify-center text-[#E50914] shrink-0">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-white font-['Outfit'] tracking-tight">
+                  Your Free Trial
+                </h2>
+              </div>
+
+              <span
+                className={`px-2.5 py-1 rounded-full border text-[10px] sm:text-xs font-extrabold uppercase tracking-wider ${progressBarTone.badgeClass}`}
+              >
+                {progressBarTone.statusLabel}
+              </span>
+            </div>
+
+            {/* 4 Countdown Boxes in ONE single row on phones & desktop */}
+            <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
+              <div className="rounded-2xl bg-black/60 border border-white/10 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
+                <p className="text-xl sm:text-3xl font-black text-white font-['Outfit'] tabular-nums leading-none">
+                  {countdown.days}
+                </p>
+                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
+                  DAYS
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-black/60 border border-white/10 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
+                <p className="text-xl sm:text-3xl font-black text-white font-['Outfit'] tabular-nums leading-none">
+                  {String(countdown.hours).padStart(2, '0')}
+                </p>
+                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
+                  HOURS
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-black/60 border border-white/10 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
+                <p className="text-xl sm:text-3xl font-black text-white font-['Outfit'] tabular-nums leading-none">
+                  {String(countdown.minutes).padStart(2, '0')}
+                </p>
+                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
+                  MINUTES
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-black/60 border border-[#E50914]/35 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
+                <p className="text-xl sm:text-3xl font-black text-[#E50914] font-['Outfit'] tabular-nums leading-none">
+                  {String(countdown.seconds).padStart(2, '0')}
+                </p>
+                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
+                  SECONDS
+                </p>
+              </div>
+            </div>
+
+            {/* Color-coded Progress Bar: Green 14-8d, Yellow 7-2d, Red + flashing at 1d left */}
+            <div className="space-y-1.5">
+              <progress
+                value={Math.max(4, Math.round(countdown.progressPercent))}
+                max={100}
+                aria-label="Free trial remaining time"
+                className={`block w-full h-2.5 rounded-full overflow-hidden appearance-none [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-value]:rounded-full [&::-moz-progress-bar]:rounded-full ${progressBarTone.progressClass}`}
+              />
+
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <p className="text-gray-300 font-semibold tabular-nums">
+                  Expires:{' '}
+                  <span className="text-white font-bold">
+                    {formatOrdinalDate(savedTrialEndDate)}
+                  </span>
+                </p>
+                <span className="text-[11px] text-gray-400 font-semibold tabular-nums">
+                  {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left of 14
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Main Profile Hero Card (Green MovieKart Theme) */}
       <section className="relative overflow-hidden p-5 sm:p-7 rounded-3xl bg-gradient-to-br from-[#0e1512] via-[#101318] to-[#0c0e12] border border-[#25D366]/25 shadow-2xl">
@@ -887,6 +1206,11 @@ export const ProfileView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <SubscriptionLockedModal
+        isOpen={showSubscribeModal}
+        onClose={() => setShowSubscribeModal(false)}
+      />
     </div>
   );
 };

@@ -50,7 +50,8 @@ import {
   getUserTrialInfo,
   TrialInfo,
   MS_PER_DAY,
-  TRIAL_DURATION_DAYS
+  TRIAL_DURATION_DAYS,
+  PAID_CYCLE_DAYS
 } from '../lib/trial';
 import {
   Movie,
@@ -69,7 +70,10 @@ import {
   VJFilter,
   TeamMember,
   TeamRole,
-  TrialStatus
+  TrialStatus,
+  MusicVideo,
+  MusicCategory,
+  MUSIC_VIDEO_CATEGORIES
 } from '../types';
 
 interface MovieContextType {
@@ -80,6 +84,8 @@ interface MovieContextType {
   firestoreError: string | null;
   tvShows: TVShow[];
   tvShowsLoading: boolean;
+  musicVideos: MusicVideo[];
+  musicVideosLoading: boolean;
   liveChannels: LiveTVChannel[];
   activeLiveChannel: LiveTVChannel | null;
   users: UserAccount[];
@@ -168,6 +174,9 @@ interface MovieContextType {
   playMovie: (movie: Movie, vjTrackId?: string) => void;
   playTrailer: (item: Movie | TVShow) => void;
   playEpisode: (show: TVShow, seasonNumber: number, episode: Episode, vjTrackId?: string) => void;
+  playMusicVideo: (video: MusicVideo) => void;
+  toggleLikeMusicVideo: (musicVideoId: string) => Promise<void>;
+  isMusicVideoLiked: (musicVideoId: string) => boolean;
   closePlayer: () => void;
 
   // Details
@@ -237,6 +246,16 @@ interface MovieContextType {
   addMovie: (movie: Omit<Movie, 'id'>) => Promise<void>;
   updateMovie: (movie: Movie) => Promise<void>;
   deleteMovie: (movieId: string) => Promise<void>;
+  addMusicVideo: (video: {
+    title: string;
+    artist: string;
+    thumbnailUrl: string;
+    videoUrl: string;
+    category: MusicCategory;
+    duration: string;
+  }) => Promise<void>;
+  updateMusicVideo: (video: MusicVideo) => Promise<void>;
+  deleteMusicVideo: (musicVideoId: string) => Promise<void>;
   addEpisodeToShow: (params: {
     showTitle: string;
     posterUrl?: string;
@@ -285,6 +304,7 @@ const STORAGE_KEYS = {
   TEAM_MEMBERS: 'moviekart_ug_team_members',
   POSTER_SESSION: 'moviekart_ug_poster_session',
   ADMIN_EMAIL: 'moviekart_ug_admin_email',
+  LIKED_MUSIC_VIDEOS: 'moviekart_ug_liked_music_videos',
 };
 
 function parseTimestampMs(val: unknown): number {
@@ -327,6 +347,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const [tvShows, setTvShows] = useState<TVShow[]>([]);
   const [tvShowsLoading, setTvShowsLoading] = useState<boolean>(true);
+
+  const [musicVideos, setMusicVideos] = useState<MusicVideo[]>([]);
+  const [musicVideosLoading, setMusicVideosLoading] = useState<boolean>(true);
+  const [likedMusicVideoIds, setLikedMusicVideoIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.LIKED_MUSIC_VIDEOS);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [liveChannels, setLiveChannels] = useState<LiveTVChannel[]>(() => {
     try {
@@ -604,7 +635,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     };
   }, []);
 
-  // Also refresh local session (e.g. phone/email sign-in) from Firestore on initial load
+  // Read trialEndDate ONCE from Firestore users/{userId} on initial session load (NEVER reset to today + 14 days)
   useEffect(() => {
     const savedId = currentUser?.id;
     if (!savedId) return;
@@ -612,17 +643,36 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       .then((snap) => {
         if (!snap.exists()) return;
         const data = snap.data() as Record<string, unknown>;
+        const remoteTrialStart = parseTimestampMs(data.trialStartDate);
+        const remoteTrialEnd = parseTimestampMs(data.trialEndDate);
+        const remotePaidUntil =
+          parseTimestampMs(data.paidUntil) || parseTimestampMs(data.subscriptionEndDate);
+
         setCurrentUser((prev) => {
           if (!prev || prev.id !== savedId) return prev;
           const trialStart =
-            parseTimestampMs(data.trialStartDate) ||
+            remoteTrialStart ||
             prev.trialStartDate ||
             parseTimestampMs(data.createdAt) ||
+            prev.createdAt ||
             Date.now();
           const trialEnd =
-            parseTimestampMs(data.trialEndDate) ||
+            remoteTrialEnd ||
             prev.trialEndDate ||
             trialStart + TRIAL_DURATION_DAYS * MS_PER_DAY;
+
+          // If legacy Firestore user doc lacked trialEndDate, save it ONCE so it never changes tomorrow
+          if (!remoteTrialEnd) {
+            setDoc(
+              doc(db, 'users', savedId),
+              {
+                trialStartDate: trialStart,
+                trialEndDate: trialEnd,
+              },
+              { merge: true }
+            ).catch(() => {});
+          }
+
           const merged: UserAccount = {
             ...prev,
             name: typeof data.name === 'string' && data.name ? data.name : prev.name,
@@ -638,6 +688,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                 : prev.trialStatus,
             isPaid: typeof data.isPaid === 'boolean' ? data.isPaid : prev.isPaid,
             paidAt: parseTimestampMs(data.paidAt) || prev.paidAt,
+            paidUntil: remotePaidUntil || prev.paidUntil,
             status: data.status === 'suspended' ? 'suspended' : prev.status || 'active',
             subscription:
               data.subscription === 'MovieKart VIP' ||
@@ -936,6 +987,57 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return () => unsubscribe();
   }, []);
 
+  // 4b. Real-time Firestore listener for dedicated "musicVideos" collection (separate from movies)
+  useEffect(() => {
+    const musicRef = collection(db, 'musicVideos');
+    const unsubscribe = onSnapshot(
+      musicRef,
+      (snapshot) => {
+        const validCategories = new Set<string>(MUSIC_VIDEO_CATEGORIES);
+        const list: MusicVideo[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          const rawCategory = typeof data.category === 'string' ? data.category.trim() : 'Ugandan';
+          const category = (validCategories.has(rawCategory) ? rawCategory : 'Ugandan') as MusicCategory;
+          const likedByUsers =
+            data.likedByUsers && typeof data.likedByUsers === 'object'
+              ? (data.likedByUsers as Record<string, boolean>)
+              : {};
+          const rawViews = typeof data.viewsCount === 'number' && Number.isFinite(data.viewsCount)
+            ? Math.max(0, Math.floor(data.viewsCount))
+            : 0;
+          const rawLikes = typeof data.likesCount === 'number' && Number.isFinite(data.likesCount)
+            ? Math.max(0, Math.floor(data.likesCount))
+            : Object.values(likedByUsers).filter(Boolean).length;
+
+          return {
+            id: docSnap.id,
+            title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Untitled Song',
+            artist: typeof data.artist === 'string' && data.artist.trim() ? data.artist.trim() : 'Unknown Artist',
+            thumbnailUrl: typeof data.thumbnailUrl === 'string' ? data.thumbnailUrl : '',
+            videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : '',
+            category,
+            duration: typeof data.duration === 'string' && data.duration.trim() ? data.duration.trim() : '3:30',
+            viewsCount: rawViews,
+            likesCount: rawLikes,
+            likedByUsers,
+            createdAt: parseTimestampMs(data.createdAt) || 0,
+            createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+            createdByEmail: typeof data.createdByEmail === 'string' ? data.createdByEmail : undefined,
+          };
+        });
+
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setMusicVideos(list);
+        setMusicVideosLoading(false);
+      },
+      () => {
+        setMusicVideosLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
   // 5. Real-time Firestore listener for "users" collection (powers Admin Users page & live trial/paid sync)
   useEffect(() => {
     const targetDb = adminUser ? adminDb : db;
@@ -994,6 +1096,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                 : undefined,
             isPaid: Boolean(data.isPaid),
             paidAt: parseTimestampMs(data.paidAt) || undefined,
+            paidUntil:
+              parseTimestampMs(data.paidUntil) ||
+              parseTimestampMs(data.subscriptionEndDate) ||
+              undefined,
             momoProvider:
               data.momoProvider === 'Airtel Money' ? 'Airtel Money' : 'MTN Mobile Money',
             storageUsedMb: typeof data.storageUsedMb === 'number' ? data.storageUsedMb : 0,
@@ -1023,9 +1129,11 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           const updated: UserAccount = {
             ...prev,
             isPaid: remoteMatch.isPaid,
+            paidAt: remoteMatch.paidAt || prev.paidAt,
+            paidUntil: remoteMatch.paidUntil || prev.paidUntil,
             trialStatus: remoteMatch.trialStatus,
-            trialStartDate: remoteMatch.trialStartDate,
-            trialEndDate: remoteMatch.trialEndDate,
+            trialStartDate: remoteMatch.trialStartDate || prev.trialStartDate,
+            trialEndDate: remoteMatch.trialEndDate || prev.trialEndDate,
             subscription: remoteMatch.subscription,
             status: remoteMatch.status,
           };
@@ -1686,8 +1794,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       showToast('Please sign up or log in to watch.');
       return false;
     }
-    if (currentUserTrialInfo?.isExpired) {
-      showToast('Your Free Trial Has Ended. Subscribe to continue watching.');
+    const liveTrial = getUserTrialInfo(currentUser, Date.now());
+    if (liveTrial.isExpired) {
+      showToast('Trial Ended — Subscribe Now on your Profile page to continue watching.');
+      setActiveTab('profile');
       return false;
     }
     if (currentUser.status === 'suspended') {
@@ -1697,7 +1807,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return true;
   };
 
-  const incrementMediaViews = async (collectionName: 'movies' | 'tvshows', docId: string) => {
+  const incrementMediaViews = async (
+    collectionName: 'movies' | 'tvshows' | 'musicVideos',
+    docId: string
+  ) => {
     if (!docId) return;
 
     if (collectionName === 'movies') {
@@ -1707,12 +1820,16 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       setSelectedMovieForDetails((prev) =>
         prev && prev.id === docId ? { ...prev, viewsCount: (prev.viewsCount || 0) + 1 } : prev
       );
-    } else {
+    } else if (collectionName === 'tvshows') {
       setTvShows((prev) =>
         prev.map((s) => (s.id === docId ? { ...s, viewsCount: (s.viewsCount || 0) + 1 } : s))
       );
       setSelectedShowForDetails((prev) =>
         prev && prev.id === docId ? { ...prev, viewsCount: (prev.viewsCount || 0) + 1 } : prev
+      );
+    } else {
+      setMusicVideos((prev) =>
+        prev.map((mv) => (mv.id === docId ? { ...mv, viewsCount: (mv.viewsCount || 0) + 1 } : mv))
       );
     }
 
@@ -1859,6 +1976,102 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       vjTracks: show.vjTracks,
       fileSizeMb: episode.fileSizeMb
     });
+  };
+
+  const playMusicVideo = (video: MusicVideo) => {
+    if (!ensureTrialAllowsPlayback()) return;
+    if (offlineMode) {
+      const isDownloaded = downloads.some(
+        (d) => d.movieId === video.id && d.status === 'completed' && d.hasLocalBlob
+      );
+      if (!isDownloaded) {
+        showToast(`Offline Mode active: "${video.title}" is not downloaded yet!`);
+        return;
+      }
+    }
+
+    void incrementMediaViews('musicVideos', video.id);
+
+    requestCinemaFullscreenLandscape();
+    setSelectedVJTrack(null);
+    setCurrentlyPlayingItem({
+      id: video.id,
+      musicVideoId: video.id,
+      isMusicVideo: true,
+      title: video.title,
+      subTitle: video.artist,
+      artist: video.artist,
+      musicCategory: video.category,
+      duration: video.duration,
+      videoUrl: video.videoUrl,
+      posterUrl: video.thumbnailUrl,
+      backdropUrl: video.thumbnailUrl,
+      quality: 'HD Music',
+    });
+  };
+
+  const isMusicVideoLiked = (musicVideoId: string) => {
+    const rawKey = currentUser?.id || currentUser?.email?.toLowerCase() || '';
+    const safeKey = rawKey.replace(/[.#$/[\]]/g, '_');
+    const found = musicVideos.find((mv) => mv.id === musicVideoId);
+    if (safeKey && found?.likedByUsers && typeof found.likedByUsers[safeKey] === 'boolean') {
+      return Boolean(found.likedByUsers[safeKey]);
+    }
+    return likedMusicVideoIds.includes(musicVideoId);
+  };
+
+  const toggleLikeMusicVideo = async (musicVideoId: string) => {
+    const target = musicVideos.find((mv) => mv.id === musicVideoId);
+    if (!target) return;
+
+    const alreadyLiked = isMusicVideoLiked(musicVideoId);
+    const delta = alreadyLiked ? -1 : 1;
+    const nextLikedIds = alreadyLiked
+      ? likedMusicVideoIds.filter((id) => id !== musicVideoId)
+      : Array.from(new Set([...likedMusicVideoIds, musicVideoId]));
+
+    setLikedMusicVideoIds(nextLikedIds);
+    try {
+      localStorage.setItem(STORAGE_KEYS.LIKED_MUSIC_VIDEOS, JSON.stringify(nextLikedIds));
+    } catch {}
+
+    const rawKey = currentUser?.id || currentUser?.email?.toLowerCase() || '';
+    const safeKey = rawKey.replace(/[.#$/[\]]/g, '_');
+    const nextLikesCount = Math.max(0, (target.likesCount || 0) + delta);
+
+    setMusicVideos((prev) =>
+      prev.map((mv) => {
+        if (mv.id !== musicVideoId) return mv;
+        const nextMap = { ...(mv.likedByUsers || {}) };
+        if (safeKey) {
+          nextMap[safeKey] = !alreadyLiked;
+        }
+        return {
+          ...mv,
+          likesCount: nextLikesCount,
+          likedByUsers: nextMap,
+        };
+      })
+    );
+
+    const updatePayload: Record<string, unknown> = {
+      likesCount: nextLikesCount,
+    };
+    if (safeKey) {
+      updatePayload[`likedByUsers.${safeKey}`] = !alreadyLiked;
+    }
+
+    try {
+      await updateDoc(doc(db, 'musicVideos', musicVideoId), updatePayload);
+    } catch {
+      if (adminAuth.currentUser) {
+        try {
+          await updateDoc(doc(adminDb, 'musicVideos', musicVideoId), updatePayload);
+        } catch (err) {
+          console.warn('Music video like Firestore update skipped:', err);
+        }
+      }
+    }
   };
 
   const resumeContinueWatching = (item: ContinueWatchingItem) => {
@@ -2597,6 +2810,100 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
+  // Firestore Music Video CRUD (strictly separate "musicVideos" collection — never mixes into "movies")
+  const addMusicVideo = async (videoData: {
+    title: string;
+    artist: string;
+    thumbnailUrl: string;
+    videoUrl: string;
+    category: MusicCategory;
+    duration: string;
+  }) => {
+    if (!isAdminAuthenticated) {
+      showToast('Staff sign-in required to add music videos.');
+      throw new Error('Staff authentication required');
+    }
+
+    const authorUid = adminAuth.currentUser?.uid || staffEmail || 'staff';
+    const authorEmail = staffEmail || adminAuth.currentUser?.email?.toLowerCase() || '';
+
+    const payload = {
+      title: videoData.title.trim(),
+      artist: videoData.artist.trim(),
+      thumbnailUrl: videoData.thumbnailUrl.trim(),
+      videoUrl: videoData.videoUrl.trim(),
+      category: videoData.category || 'Ugandan',
+      duration: videoData.duration.trim() || '3:30',
+      viewsCount: 0,
+      likesCount: 0,
+      likedByUsers: {},
+      createdAt: serverTimestamp(),
+      createdBy: authorUid,
+      createdByEmail: authorEmail,
+    };
+
+    try {
+      await addDoc(collection(adminAuth.currentUser ? adminDb : db, 'musicVideos'), payload);
+      showToast(`Published "${payload.title}" to Music Videos!`);
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.CREATE, 'musicVideos');
+      console.error('Firestore Add Music Video Error:', JSON.stringify(info));
+      showToast('Failed to save music video to Firestore. Check permissions.');
+      throw error;
+    }
+  };
+
+  const updateMusicVideo = async (updatedVideo: MusicVideo) => {
+    if (!isAdminAuthenticated) {
+      showToast('Staff sign-in required to update music videos.');
+      throw new Error('Staff authentication required');
+    }
+
+    if (adminRole === 'Poster' && !isOwnedByCurrentStaff(updatedVideo)) {
+      showToast('Posters can only edit music videos they posted.');
+      throw new Error('Permission denied');
+    }
+
+    try {
+      await updateDoc(doc(adminAuth.currentUser ? adminDb : db, 'musicVideos', updatedVideo.id), {
+        title: updatedVideo.title.trim(),
+        artist: updatedVideo.artist.trim(),
+        thumbnailUrl: updatedVideo.thumbnailUrl.trim(),
+        videoUrl: updatedVideo.videoUrl.trim(),
+        category: updatedVideo.category,
+        duration: updatedVideo.duration.trim() || '3:30',
+      });
+      showToast(`Updated "${updatedVideo.title}"`);
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `musicVideos/${updatedVideo.id}`);
+      console.error('Firestore Update Music Video Error:', JSON.stringify(info));
+      showToast('Failed to update music video in Firestore.');
+      throw error;
+    }
+  };
+
+  const deleteMusicVideo = async (musicVideoId: string) => {
+    if (!isAdminAuthenticated) {
+      showToast('Staff sign-in required to delete music videos.');
+      return;
+    }
+
+    const target = musicVideos.find((mv) => mv.id === musicVideoId);
+    if (adminRole === 'Poster' && (!target || !isOwnedByCurrentStaff(target))) {
+      showToast('Posters cannot delete Admin music videos.');
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(adminAuth.currentUser ? adminDb : db, 'musicVideos', musicVideoId));
+      showToast('Music video deleted from Firestore');
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `musicVideos/${musicVideoId}`);
+      console.error('Firestore Delete Music Video Error:', JSON.stringify(info));
+      showToast('Failed to delete music video from Firestore.');
+    }
+  };
+
   // Firestore TV Show CRUD (Admin & Poster with ownership checks)
   const addEpisodeToShow = async (params: {
     showTitle: string;
@@ -2992,6 +3299,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         trialStatus: updatedUser.trialStatus || 'Free Trial',
         isPaid: Boolean(updatedUser.isPaid),
         paidAt: updatedUser.paidAt || null,
+        paidUntil: updatedUser.paidUntil || null,
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -3005,11 +3313,16 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const now = Date.now();
     let updated: UserAccount;
     if (status === 'Paid') {
+      const nextPaidUntil =
+        target.paidUntil && target.paidUntil > now
+          ? target.paidUntil
+          : now + PAID_CYCLE_DAYS * MS_PER_DAY;
       updated = {
         ...target,
         isPaid: true,
         trialStatus: 'Paid',
         paidAt: now,
+        paidUntil: nextPaidUntil,
         subscription: target.subscription === 'Free Pass' ? 'MovieKart VIP' : target.subscription,
         status: 'active',
       };
@@ -3045,11 +3358,13 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return { success: false, error: 'Please log in first.' };
     }
     const now = Date.now();
+    const paidUntil = now + PAID_CYCLE_DAYS * MS_PER_DAY;
     const upgraded: UserAccount = {
       ...currentUser,
       isPaid: true,
       trialStatus: 'Paid',
       paidAt: now,
+      paidUntil,
       subscription: plan,
       momoProvider,
       phone: momoPhone?.trim() ? momoPhone.trim() : currentUser.phone,
@@ -3068,6 +3383,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         isPaid: true,
         trialStatus: 'Paid',
         paidAt: now,
+        paidUntil,
         subscription: plan,
         momoProvider,
         phone: upgraded.phone,
@@ -3278,6 +3594,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           : 'Free Trial',
       isPaid,
       paidAt: parseTimestampMs(remoteData?.paidAt) || localProfile.paidAt,
+      paidUntil:
+        parseTimestampMs(remoteData?.paidUntil) ||
+        parseTimestampMs(remoteData?.subscriptionEndDate) ||
+        localProfile.paidUntil,
       momoProvider:
         (typeof remoteData?.momoProvider === 'string'
           ? (remoteData.momoProvider as UserAccount['momoProvider'])
@@ -3588,7 +3908,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       activateUserSession(newUser);
       setActiveTab('home');
-      showToast(`Welcome, ${newUser.name}! Your 30-day Free Trial is now active.`);
+      showToast(`Welcome, ${newUser.name}! Your 14-day Free Trial is now active.`);
       return { success: true };
     } catch (error: unknown) {
       const code = (error as { code?: string })?.code || '';
@@ -3645,7 +3965,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       activateUserSession(fallbackUser);
       setActiveTab('home');
-      showToast(`Welcome, ${fallbackUser.name}! Your 30-day Free Trial is now active.`);
+      showToast(`Welcome, ${fallbackUser.name}! Your 14-day Free Trial is now active.`);
       return { success: true };
     }
   };
@@ -3855,7 +4175,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     activateUserSession(existingUser);
     setActiveTab('home');
-    showToast(`Welcome, ${existingUser.name}! Your 30-day Free Trial is active.`);
+    showToast(`Welcome, ${existingUser.name}! Your 14-day Free Trial is active.`);
     return { success: true };
   };
 
@@ -3924,6 +4244,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         firestoreError,
         tvShows,
         tvShowsLoading,
+        musicVideos,
+        musicVideosLoading,
         liveChannels,
         activeLiveChannel,
         users,
@@ -3975,6 +4297,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         playMovie,
         playTrailer,
         playEpisode,
+        playMusicVideo,
+        toggleLikeMusicVideo,
+        isMusicVideoLiked,
         closePlayer,
         openMovieDetails,
         closeMovieDetails,
@@ -4006,6 +4331,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         addMovie,
         updateMovie,
         deleteMovie,
+        addMusicVideo,
+        updateMusicVideo,
+        deleteMusicVideo,
         addEpisodeToShow,
         deleteTVShow,
         openLiveChannel,

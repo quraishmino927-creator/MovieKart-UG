@@ -128,17 +128,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ isForcedGate = false }) 
             </h1>
             <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
               {authMode === 'signup'
-                ? 'Sign up to start watching immediately with your 30 Days Free Trial.'
+                ? 'Sign up to start watching immediately with your 14 Days Free Trial.'
                 : 'Log in with your email or phone number to continue watching.'}
             </p>
           </div>
 
-          {/* 30-Day Free Trial Callout on Sign Up */}
+          {/* 14-Day Free Trial Callout on Sign Up */}
           {authMode === 'signup' && (
             <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200">
               <Sparkles className="w-4 h-4 text-[#25D366] shrink-0 mt-0.5" />
               <span>
-                <strong className="text-white">30 Days Free Trial</strong> starts automatically when
+                <strong className="text-white">14 Days Free Trial</strong> starts automatically when
                 you create your account. No card needed today.
               </span>
             </div>
@@ -331,7 +331,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ isForcedGate = false }) 
         <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-gray-400">
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#25D366]" />
-            <span>30 Days Free Trial</span>
+            <span>14 Days Free Trial</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[#25D366]" />

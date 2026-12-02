@@ -36,8 +36,18 @@ import {
   Crown,
   KeyRound,
   LogOut,
+  Music,
 } from 'lucide-react';
-import { Movie, Genre, LiveTVChannel, NAMED_VJS, TrialStatus } from '../types';
+import {
+  Movie,
+  Genre,
+  LiveTVChannel,
+  NAMED_VJS,
+  TrialStatus,
+  MusicVideo,
+  MusicCategory,
+  MUSIC_VIDEO_CATEGORIES
+} from '../types';
 import { toYouTubeEmbedUrl } from '../lib/liveChannels';
 import { getUserTrialInfo } from '../lib/trial';
 import { AdminInsightsView } from './AdminInsightsView';
@@ -50,10 +60,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const {
     movies,
     tvShows,
+    musicVideos,
     users,
     addMovie,
     updateMovie,
     deleteMovie,
+    addMusicVideo,
+    updateMusicVideo,
+    deleteMusicVideo,
     addEpisodeToShow,
     deleteTVShow,
     liveChannels,
@@ -67,6 +81,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     deleteUser,
     setUserBillingStatus,
     playMovie,
+    playMusicVideo,
     adminUser,
     adminAuthLoading,
     isAdminAuthenticated,
@@ -87,9 +102,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const isPosterPortal = portalMode === 'poster';
   const isPoster = isPosterPortal || adminRole === 'Poster';
   const [activeAdminTab, setActiveAdminTab] = useState<
-    'movies' | 'tvshows' | 'livetv' | 'users' | 'subscriptions' | 'analytics' | 'team'
+    'movies' | 'tvshows' | 'livetv' | 'music' | 'users' | 'subscriptions' | 'analytics' | 'team'
   >('movies');
-  const [posterContentSection, setPosterContentSection] = useState<'movies' | 'tvshows' | 'livetv'>('movies');
+  const [posterContentSection, setPosterContentSection] = useState<
+    'movies' | 'tvshows' | 'livetv' | 'music'
+  >('movies');
 
   // Users search state
   const [userSearchQuery, setUserSearchQuery] = useState('');
@@ -127,7 +144,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   // Modals state
   const [isAddMovieModalOpen, setIsAddMovieModalOpen] = useState(false);
+  const [addContentType, setAddContentType] = useState<'movie' | 'tv' | 'music'>('movie');
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
+  const [editingMusicVideo, setEditingMusicVideo] = useState<MusicVideo | null>(null);
   const [isAddTVShowModalOpen, setIsAddTVShowModalOpen] = useState(false);
   const [isLiveTVModalOpen, setIsLiveTVModalOpen] = useState(false);
   const [editingLiveChannel, setEditingLiveChannel] = useState<LiveTVChannel | null>(null);
@@ -141,12 +160,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const [videoUploadStatusText, setVideoUploadStatusText] = useState('');
   const [savingMovie, setSavingMovie] = useState(false);
 
+  // Music Video Upload & Form states
+  const [musicThumbUploading, setMusicThumbUploading] = useState(false);
+  const [musicThumbProgress, setMusicThumbProgress] = useState(0);
+  const [musicVideoUploading, setMusicVideoUploading] = useState(false);
+  const [musicVideoProgress, setMusicVideoProgress] = useState(0);
+  const [savingMusicVideo, setSavingMusicVideo] = useState(false);
+
   // TV Show Storage Upload states
   const [tvPosterUploading, setTvPosterUploading] = useState(false);
   const [tvPosterProgress, setTvPosterProgress] = useState(0);
   const [tvVideoUploading, setTvVideoUploading] = useState(false);
   const [tvVideoProgress, setTvVideoProgress] = useState(0);
   const [savingTVShow, setSavingTVShow] = useState(false);
+
+  const emptyMusicForm = {
+    title: '',
+    artist: '',
+    thumbnailUrl: '',
+    videoUrl: '',
+    category: 'Ugandan' as MusicCategory,
+    duration: '3:30'
+  };
+
+  const [musicForm, setMusicForm] = useState(emptyMusicForm);
 
   const emptyMovieForm = {
     title: '',
@@ -516,8 +553,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     }
   };
 
+  const openAddContentModal = (initialType: 'movie' | 'tv' | 'music' = 'movie') => {
+    setEditingMovie(null);
+    setEditingMusicVideo(null);
+    setMovieForm(emptyMovieForm);
+    setMusicForm(emptyMusicForm);
+    setAddContentType(initialType);
+    setIsAddMovieModalOpen(true);
+  };
+
   const handleOpenEditMovie = (movie: Movie) => {
+    setEditingMusicVideo(null);
     setEditingMovie(movie);
+    setAddContentType('movie');
     setMovieForm({
       title: movie.title,
       genre: movie.genre,
@@ -541,6 +589,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       vjLanguage: movie.vjTracks?.[0]?.language || 'Luganda'
     });
     setIsAddMovieModalOpen(true);
+  };
+
+  const handleOpenEditMusicVideo = (video: MusicVideo) => {
+    setEditingMovie(null);
+    setEditingMusicVideo(video);
+    setAddContentType('music');
+    setMusicForm({
+      title: video.title,
+      artist: video.artist,
+      thumbnailUrl: video.thumbnailUrl,
+      videoUrl: video.videoUrl,
+      category: video.category,
+      duration: video.duration || '3:30'
+    });
+    setIsAddMovieModalOpen(true);
+  };
+
+  const handleMusicThumbFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMusicThumbUploading(true);
+    setMusicThumbProgress(0);
+    try {
+      const downloadUrl = await uploadFileToStorage(file, 'posters', (pct) => {
+        setMusicThumbProgress(Math.round(pct));
+      });
+      setMusicForm((prev) => ({ ...prev, thumbnailUrl: downloadUrl }));
+      showToast('Music thumbnail uploaded!');
+    } catch {
+      showToast('Thumbnail upload failed. Paste a direct image URL instead.');
+    } finally {
+      setMusicThumbUploading(false);
+    }
+  };
+
+  const handleMusicVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMusicVideoUploading(true);
+    setMusicVideoProgress(0);
+    try {
+      const downloadUrl = await uploadFileToStorage(file, 'videos', (pct) => {
+        setMusicVideoProgress(Math.round(pct));
+      });
+      setMusicForm((prev) => ({ ...prev, videoUrl: downloadUrl }));
+      showToast('Music video uploaded!');
+    } catch {
+      showToast('Video upload failed. Paste a direct Video URL or Drive link instead.');
+    } finally {
+      setMusicVideoUploading(false);
+    }
+  };
+
+  const handleSaveMusicVideo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!musicForm.title.trim() || !musicForm.artist.trim() || !musicForm.videoUrl.trim()) {
+      showToast('Please enter Song Title, Artist Name, and Video URL.');
+      return;
+    }
+
+    setSavingMusicVideo(true);
+    try {
+      if (editingMusicVideo) {
+        await updateMusicVideo({
+          ...editingMusicVideo,
+          title: musicForm.title.trim(),
+          artist: musicForm.artist.trim(),
+          thumbnailUrl: musicForm.thumbnailUrl.trim(),
+          videoUrl: musicForm.videoUrl.trim(),
+          category: musicForm.category,
+          duration: musicForm.duration.trim() || '3:30'
+        });
+      } else {
+        await addMusicVideo({
+          title: musicForm.title.trim(),
+          artist: musicForm.artist.trim(),
+          thumbnailUrl: musicForm.thumbnailUrl.trim(),
+          videoUrl: musicForm.videoUrl.trim(),
+          category: musicForm.category,
+          duration: musicForm.duration.trim() || '3:30'
+        });
+      }
+
+      setIsAddMovieModalOpen(false);
+      setEditingMusicVideo(null);
+      setMusicForm(emptyMusicForm);
+      if (!isPoster) {
+        setActiveAdminTab('music');
+      }
+    } catch {
+      // Toast handled in context
+    } finally {
+      setSavingMusicVideo(false);
+    }
   };
 
   const handleSaveMovie = async (e: React.FormEvent) => {
@@ -646,6 +788,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         synopsis: tvShowForm.synopsis
       });
       setIsAddTVShowModalOpen(false);
+      setIsAddMovieModalOpen(false);
       setTvShowForm({
         title: '',
         poster: '',
@@ -817,7 +960,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const myPostedMovies = movies.filter((m) => isOwnedByCurrentStaff(m));
   const myPostedShows = tvShows.filter((s) => isOwnedByCurrentStaff(s));
   const myPostedChannels = liveChannels.filter((c) => isOwnedByCurrentStaff(c));
-  const totalMyPosts = myPostedMovies.length + myPostedShows.length + myPostedChannels.length;
+  const myPostedMusicVideos = musicVideos.filter((mv) => isOwnedByCurrentStaff(mv));
+  const totalMyPosts =
+    myPostedMovies.length +
+    myPostedShows.length +
+    myPostedChannels.length +
+    myPostedMusicVideos.length;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
@@ -849,15 +997,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={() => {
-              setEditingMovie(null);
-              setMovieForm(emptyMovieForm);
-              setIsAddMovieModalOpen(true);
-            }}
+            onClick={() => openAddContentModal('movie')}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-[#E50914] hover:bg-red-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md shadow-red-600/30 transition-all cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Movie</span>
+            <span>{isPoster ? 'Add Movie' : 'Add Content'}</span>
           </button>
 
           {isPoster ? (
@@ -968,6 +1112,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 }`}
               >
                 Live TV ({myPostedChannels.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPosterContentSection('music')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                  posterContentSection === 'music'
+                    ? 'bg-white/15 text-white'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                Music Videos ({myPostedMusicVideos.length})
               </button>
             </div>
           </div>
@@ -1231,6 +1386,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               )}
             </div>
           )}
+
+          {posterContentSection === 'music' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-white">My Posted Music Videos</h3>
+                <button
+                  onClick={() => openAddContentModal('music')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#E50914] hover:bg-red-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Music Video</span>
+                </button>
+              </div>
+              {myPostedMusicVideos.length === 0 ? (
+                <div className="p-10 rounded-3xl bg-[#121217] border border-white/5 text-center space-y-2">
+                  <Music className="w-8 h-8 mx-auto text-[#E50914]" />
+                  <p className="text-sm font-bold text-white">No music videos posted by you yet</p>
+                  <p className="text-xs text-gray-400">Add a music video to manage it here.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl bg-[#121217] border border-white/5">
+                  <table className="w-full text-left text-xs sm:text-sm text-gray-300">
+                    <thead className="bg-[#181822] text-[11px] uppercase font-bold text-gray-400 border-b border-white/5">
+                      <tr>
+                        <th className="py-3 px-4">Song</th>
+                        <th className="py-3 px-4">Category</th>
+                        <th className="py-3 px-4">Duration</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {myPostedMusicVideos.map((mv) => (
+                        <tr key={mv.id} className="hover:bg-white/5 transition-colors">
+                          <td className="py-3 px-4 flex items-center gap-3">
+                            <img
+                              src={mv.thumbnailUrl || '/pwa-192x192.png'}
+                              alt={mv.title}
+                              referrerPolicy="no-referrer"
+                              className="w-12 h-8 rounded-lg object-cover shrink-0 bg-black"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-white truncate">{mv.title}</p>
+                              <p className="text-[11px] text-red-400 truncate">{mv.artist}</p>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-semibold">{mv.category}</td>
+                          <td className="py-3 px-4 font-mono text-xs">{mv.duration}</td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => playMusicVideo(mv)}
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-[#E50914] text-gray-300 hover:text-white cursor-pointer"
+                                title="Play Music Video"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleOpenEditMusicVideo(mv)}
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white cursor-pointer"
+                                title="Edit Music Video"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  if (window.confirm(`Delete "${mv.title}"?`)) {
+                                    void deleteMusicVideo(mv.id);
+                                  }
+                                }}
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-red-600/20 text-gray-400 hover:text-red-400 cursor-pointer"
+                                title="Delete Music Video"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -1311,6 +1550,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             >
               <Radio className="w-4 h-4" />
               <span className="tabular-nums">Live TV ({liveChannels.length})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveAdminTab('music')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0 ${
+                activeAdminTab === 'music'
+                  ? 'bg-[#E50914] text-white shadow-md'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Music className="w-4 h-4" />
+              <span className="tabular-nums">Music Videos ({musicVideos.length})</span>
             </button>
 
             <button
@@ -1728,6 +1979,124 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                             }}
                             className="p-1.5 rounded-lg bg-white/5 hover:bg-red-600/20 text-gray-400 hover:text-red-400 cursor-pointer"
                             title="Delete Channel"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3B: MUSIC VIDEOS MANAGEMENT (Separate from Movies) */}
+      {activeAdminTab === 'music' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-white">Music Videos Catalogue</h3>
+              <p className="text-xs text-gray-400">
+                Dedicated Music Videos collection — appears in the Music Videos tab only, never mixed into Movies.
+              </p>
+            </div>
+            <button
+              onClick={() => openAddContentModal('music')}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#E50914] hover:bg-red-700 text-white text-xs font-bold rounded-xl cursor-pointer shadow-md shadow-red-600/20"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Music Video</span>
+            </button>
+          </div>
+
+          {musicVideos.length === 0 ? (
+            <div className="p-12 rounded-3xl bg-[#121217] border border-white/5 text-center space-y-4">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-[#E50914]/15 text-[#E50914] flex items-center justify-center">
+                <Music className="w-8 h-8" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-white">No music videos in Firestore yet</h3>
+                <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
+                  Add Ugandan hits, Gospel, Afrobeat, Zouk, Hip Hop, Oldies, or Comedy Music videos to publish immediately to the Music Videos section.
+                </p>
+              </div>
+              <button
+                onClick={() => openAddContentModal('music')}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#E50914] hover:bg-red-700 text-white font-bold text-xs rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add First Music Video</span>
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl bg-[#121217] border border-white/5">
+              <table className="w-full text-left text-xs sm:text-sm text-gray-300">
+                <thead className="bg-[#181822] text-[11px] uppercase font-bold text-gray-400 border-b border-white/5">
+                  <tr>
+                    <th className="py-3 px-4">Song &amp; Artist</th>
+                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4">Duration</th>
+                    <th className="py-3 px-4">Views / Likes</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {musicVideos.map((mv) => (
+                    <tr key={mv.id} className="hover:bg-white/5 transition-colors">
+                      <td className="py-3 px-4 flex items-center gap-3">
+                        <img
+                          src={mv.thumbnailUrl || '/pwa-192x192.png'}
+                          alt={mv.title}
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-9 rounded-lg object-cover shrink-0 bg-black"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-bold text-white line-clamp-1">{mv.title}</p>
+                          <p className="text-[11px] text-red-400 font-semibold truncate">{mv.artist}</p>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-xs font-semibold text-gray-200">
+                          {mv.category}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums">{mv.duration}</td>
+                      <td className="py-3 px-4 text-xs tabular-nums">
+                        <span className="text-white font-semibold">
+                          {Math.max(0, mv.viewsCount || 0).toLocaleString()} views
+                        </span>
+                        <span className="text-gray-500"> · </span>
+                        <span className="text-red-400 font-semibold">
+                          {Math.max(0, mv.likesCount || 0).toLocaleString()} likes
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => playMusicVideo(mv)}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-[#E50914] text-gray-300 hover:text-white cursor-pointer"
+                            title="Play Music Video"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleOpenEditMusicVideo(mv)}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white cursor-pointer"
+                            title="Edit Music Video"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`Delete music video "${mv.title}" by ${mv.artist}?`)) {
+                                void deleteMusicVideo(mv.id);
+                              }
+                            }}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-red-600/20 text-gray-400 hover:text-red-400 cursor-pointer"
+                            title="Delete Music Video"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -2198,18 +2567,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         </>
       )}
 
-      {/* FORM MODAL 1: ADD / EDIT MOVIE WITH FIREBASE STORAGE UPLOAD */}
+      {/* FORM MODAL 1: ADD CONTENT (Type: Movie / TV / Music Video) OR EDIT MOVIE / MUSIC VIDEO */}
       {isAddMovieModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
           <div className="relative w-full max-w-2xl bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8">
             <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-4">
               <h3 className="text-lg font-bold text-white font-['Outfit']">
-                {editingMovie ? 'Edit Movie in Firestore' : 'Upload & Publish New Movie'}
+                {editingMovie
+                  ? 'Edit Movie in Firestore'
+                  : editingMusicVideo
+                    ? 'Edit Music Video in Firestore'
+                    : addContentType === 'music'
+                      ? 'Add Music Video'
+                      : addContentType === 'tv'
+                        ? 'Add TV Show & Episode'
+                        : 'Add Content to MovieKart'}
               </h3>
               <button
                 onClick={() => {
                   setIsAddMovieModalOpen(false);
                   setEditingMovie(null);
+                  setEditingMusicVideo(null);
                 }}
                 className="p-1 rounded-lg text-gray-400 hover:text-white cursor-pointer"
               >
@@ -2217,6 +2595,352 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               </button>
             </div>
 
+            {/* Content Type Selector: Type: Movie / TV / Music Video (shown when adding new content) */}
+            {!editingMovie && !editingMusicVideo && (
+              <div className="mb-5 p-3 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-300">
+                  Type: Movie / TV / Music Video
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAddContentType('movie')}
+                    className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      addContentType === 'movie'
+                        ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/30'
+                        : 'bg-black/40 text-gray-300 border-white/10 hover:text-white hover:border-white/25'
+                    }`}
+                  >
+                    <Film className="w-4 h-4" />
+                    <span>Movie</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddContentType('tv')}
+                    className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      addContentType === 'tv'
+                        ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/30'
+                        : 'bg-black/40 text-gray-300 border-white/10 hover:text-white hover:border-white/25'
+                    }`}
+                  >
+                    <Tv className="w-4 h-4" />
+                    <span>TV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddContentType('music')}
+                    className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      addContentType === 'music'
+                        ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/30'
+                        : 'bg-black/40 text-gray-300 border-white/10 hover:text-white hover:border-white/25'
+                    }`}
+                  >
+                    <Music className="w-4 h-4" />
+                    <span>Music Video</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {addContentType === 'music' ? (
+              <form onSubmit={handleSaveMusicVideo} className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Song Title <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={musicForm.title}
+                      onChange={(e) => setMusicForm({ ...musicForm, title: e.target.value })}
+                      placeholder="e.g. Sitya Loss"
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Artist Name <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={musicForm.artist}
+                      onChange={(e) => setMusicForm({ ...musicForm, artist: e.target.value })}
+                      placeholder="e.g. Eddy Kenzo"
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Category <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      value={musicForm.category}
+                      onChange={(e) =>
+                        setMusicForm({ ...musicForm, category: e.target.value as MusicCategory })
+                      }
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    >
+                      {MUSIC_VIDEO_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Duration <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={musicForm.duration}
+                      onChange={(e) => setMusicForm({ ...musicForm, duration: e.target.value })}
+                      placeholder="e.g. 3:45"
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                </div>
+
+                {/* Thumbnail URL + Optional Upload */}
+                <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-gray-200 font-bold flex items-center gap-1.5">
+                      <UploadCloud className="w-4 h-4 text-[#E50914]" />
+                      <span>Thumbnail URL *</span>
+                    </label>
+                    {musicForm.thumbnailUrl && !musicThumbUploading && (
+                      <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                    {musicForm.thumbnailUrl && (
+                      <img
+                        src={musicForm.thumbnailUrl}
+                        alt="Music thumbnail preview"
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-14 rounded-lg object-cover border border-white/10 shrink-0 bg-black"
+                      />
+                    )}
+                    <div className="flex-1 w-full space-y-2">
+                      <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer transition-colors">
+                        <UploadCloud className="w-4 h-4 text-[#E50914]" />
+                        <span>
+                          {musicThumbUploading
+                            ? `Uploading ${musicThumbProgress}%...`
+                            : 'Upload Thumbnail Image (Optional)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleMusicThumbFileChange}
+                          disabled={musicThumbUploading}
+                          className="hidden"
+                        />
+                      </label>
+                      <input
+                        type="url"
+                        required
+                        value={musicForm.thumbnailUrl}
+                        onChange={(e) => setMusicForm({ ...musicForm, thumbnailUrl: e.target.value })}
+                        placeholder="https://... (poster or YouTube thumbnail URL)"
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Video URL + Optional Upload */}
+                <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-gray-200 font-bold flex items-center gap-1.5">
+                      <UploadCloud className="w-4 h-4 text-[#E50914]" />
+                      <span>Video URL (Google Drive, MP4, or YouTube) *</span>
+                    </label>
+                    {musicForm.videoUrl && !musicVideoUploading && (
+                      <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#E50914]/20 hover:bg-[#E50914]/30 border border-[#E50914]/40 text-white font-semibold cursor-pointer transition-colors">
+                      <UploadCloud className="w-4 h-4 text-[#E50914]" />
+                      <span>
+                        {musicVideoUploading
+                          ? `Uploading Video ${musicVideoProgress}%...`
+                          : 'Upload Video File (Optional)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="video/*"
+                        onChange={handleMusicVideoFileChange}
+                        disabled={musicVideoUploading}
+                        className="hidden"
+                      />
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={musicForm.videoUrl}
+                      onChange={(e) => setMusicForm({ ...musicForm, videoUrl: e.target.value })}
+                      placeholder="https://drive.google.com/file/d/... or direct .mp4 link"
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-gray-400">
+                  Saved to the dedicated <strong className="text-white">Music Videos</strong> section only (will not appear in Movies).
+                </p>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAddMovieModalOpen(false);
+                      setEditingMusicVideo(null);
+                    }}
+                    className="px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={musicThumbUploading || musicVideoUploading || savingMusicVideo}
+                    className="px-6 py-2.5 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 flex items-center gap-2 cursor-pointer"
+                  >
+                    {savingMusicVideo && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{editingMusicVideo ? 'Save Music Video' : 'Publish Music Video'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : addContentType === 'tv' ? (
+              <form onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    TV Show Title <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tvShowForm.title}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, title: e.target.value })}
+                    placeholder="e.g. Kampala Nights"
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Season #</label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={tvShowForm.seasonNumber}
+                      onChange={(e) => setTvShowForm({ ...tvShowForm, seasonNumber: Number(e.target.value) })}
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Episode #</label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={tvShowForm.episodeNumber}
+                      onChange={(e) => setTvShowForm({ ...tvShowForm, episodeNumber: Number(e.target.value) })}
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Duration</label>
+                    <input
+                      type="text"
+                      value={tvShowForm.duration}
+                      onChange={(e) => setTvShowForm({ ...tvShowForm, duration: e.target.value })}
+                      placeholder="45m"
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    Episode Title <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tvShowForm.episodeTitle}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, episodeTitle: e.target.value })}
+                    placeholder="e.g. Episode 1: The Arrival"
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                  />
+                </div>
+
+                <div className="p-3 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
+                  <label className="text-gray-200 font-bold block">Show Poster URL *</label>
+                  <input
+                    type="url"
+                    required
+                    value={tvShowForm.poster}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, poster: e.target.value })}
+                    placeholder="https://..."
+                    className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                  />
+                </div>
+
+                <div className="p-3 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
+                  <label className="text-gray-200 font-bold block">Episode Video URL *</label>
+                  <input
+                    type="url"
+                    required
+                    value={tvShowForm.videoUrl}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, videoUrl: e.target.value })}
+                    placeholder="https://drive.google.com/file/d/... or direct .mp4"
+                    className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">Synopsis</label>
+                  <textarea
+                    rows={2}
+                    value={tvShowForm.synopsis}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, synopsis: e.target.value })}
+                    placeholder="Episode summary..."
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setIsAddMovieModalOpen(false)}
+                    className="px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={tvPosterUploading || tvVideoUploading || savingTVShow}
+                    className="px-6 py-2.5 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 flex items-center gap-2 cursor-pointer"
+                  >
+                    {savingTVShow && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>Save TV Episode</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
             <form onSubmit={handleSaveMovie} className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2517,6 +3241,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

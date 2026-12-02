@@ -10,6 +10,7 @@ import { MovieDetailsModal } from './components/MovieDetailsModal';
 import { TVShowDetailsModal } from './components/TVShowDetailsModal';
 import { TVShowsSection } from './components/TVShowsSection';
 import { LiveTVSection } from './components/LiveTVSection';
+import { MusicVideosSection } from './components/MusicVideosSection';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { SearchView } from './components/SearchView';
 import { WatchlistView } from './components/WatchlistView';
@@ -19,8 +20,6 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { BottomNavBar } from './components/BottomNavBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { WhatsAppSupportButton } from './components/WhatsAppSupportButton';
-import { TrialBanner } from './components/TrialBanner';
-import { TrialExpiredPaywall } from './components/TrialExpiredPaywall';
 import { SubscriptionLockedModal } from './components/SubscriptionLockedModal';
 import { WifiOff, Film, Loader2, AlertCircle } from 'lucide-react';
 import { Movie, NAMED_VJS, VJFilter } from './types';
@@ -52,7 +51,6 @@ function movieMatchesSelectedVJ(movie: Movie, selectedVJ: VJFilter): boolean {
 const MainContent: React.FC = () => {
   const {
     currentUser,
-    currentUserTrialInfo,
     contentMode,
     activeTab,
     selectedGenre,
@@ -151,23 +149,6 @@ const MainContent: React.FC = () => {
     );
   }
 
-  // 2. 30-DAY FREE TRIAL EXPIRY PAYWALL (viewer Subscriptions are locked — tapping Subscribe opens locked popup instead of payment)
-  if (currentUserTrialInfo?.isExpired) {
-    return (
-      <>
-        <TrialExpiredPaywall allowClose={false} />
-        {toastMessage && (
-          <div className="fixed top-6 right-4 sm:right-8 z-50">
-            <div className="bg-[#181824] border border-red-500/50 text-white px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs sm:text-sm font-semibold backdrop-blur-md">
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-              <span>{toastMessage}</span>
-            </div>
-          </div>
-        )}
-      </>
-    );
-  }
-
   // Filtered lists for Movies Home sections (all sourced LIVE from Firestore)
   const trendingMovies = movies.filter((m) => m.isTrending);
   const ugandanMovies = movies.filter((m) => m.genre === 'Ugandan Hits' || m.isUgandanExclusive);
@@ -205,11 +186,6 @@ const MainContent: React.FC = () => {
       {/* Top Header with Movies / TV Shows Toggle & Locked Subscribe Button (hidden during playback) */}
       {!currentlyPlayingItem && (
         <Header onLockedSubscribeClick={() => setShowSubscriptionLockedModal(true)} />
-      )}
-
-      {/* 30 Days Free Trial Countdown Box */}
-      {!currentlyPlayingItem && (
-        <TrialBanner onSubscribeClick={() => setShowSubscriptionLockedModal(true)} />
       )}
 
       {/* Offline Mode Banner */}
@@ -375,6 +351,7 @@ const MainContent: React.FC = () => {
         )}
 
         {activeTab === 'livetv' && <LiveTVSection />}
+        {activeTab === 'music' && <MusicVideosSection />}
         {activeTab === 'search' && <SearchView />}
         {activeTab === 'watchlist' && <WatchlistView />}
         {activeTab === 'downloads' && <DownloadsView />}

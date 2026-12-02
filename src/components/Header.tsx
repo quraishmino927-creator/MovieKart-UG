@@ -1,6 +1,6 @@
 import React from 'react';
 import { useMovieContext } from '../context/MovieContext';
-import { Search, Wifi, WifiOff, Film, Tv, Heart, DownloadCloud, Radio, Lock } from 'lucide-react';
+import { Search, Wifi, WifiOff, Film, Tv, Heart, DownloadCloud, Radio, Lock, Music } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
@@ -26,6 +26,7 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
   const completedDownloadsCount = downloads.filter((d) => d.status === 'completed').length;
   const activeDownloadsCount = downloads.filter((d) => d.status === 'downloading').length;
   const isLiveTVActive = activeTab === 'livetv';
+  const isMusicActive = activeTab === 'music';
   const showLockedSubscribe =
     activeTab !== 'admin' && activeTab !== 'poster' && Boolean(onLockedSubscribeClick);
 
@@ -82,6 +83,22 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
         <span>Live TV</span>
       </button>
 
+      <button
+        type="button"
+        onClick={() => {
+          setContentMode('music');
+          setActiveTab('music');
+        }}
+        className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+          isMusicActive
+            ? 'bg-[#E50914] text-white shadow-md shadow-red-600/30'
+            : 'text-gray-300 hover:text-white'
+        }`}
+      >
+        <Music className={`w-3.5 h-3.5 shrink-0 ${isMusicActive ? 'text-white' : 'text-[#E50914]'}`} />
+        <span>Music Videos</span>
+      </button>
+
       {showLockedSubscribe && (
         <button
           type="button"
@@ -104,7 +121,7 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
           <button
             type="button"
             onClick={() => {
-              if (contentMode === 'livetv') setContentMode('movies');
+              if (contentMode === 'livetv' || contentMode === 'music') setContentMode('movies');
               setActiveTab('home');
             }}
             className="flex items-center gap-2 text-left focus:outline-none group shrink-0 cursor-pointer"
