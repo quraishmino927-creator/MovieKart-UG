@@ -13,6 +13,7 @@ import {
   Sparkles,
   CheckCircle2,
   MessageCircle,
+  Clapperboard,
 } from 'lucide-react';
 
 interface AuthScreenProps {
@@ -26,6 +27,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ isForcedGate = false }) 
     loginWithEmailOrPhone,
     signUpWithGoogle,
     setActiveTab,
+    setContentMode,
   } = useMovieContext();
 
   // First visit -> Sign Up first. Already signed up before -> Login first.
@@ -326,6 +328,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ isForcedGate = false }) 
             </div>
           )}
         </div>
+
+        {/* Direct 100% FREE Premieres Access (No Login Required) */}
+        {isForcedGate && (
+          <button
+            type="button"
+            onClick={() => {
+              setContentMode('premieres');
+              setActiveTab('premieres');
+            }}
+            className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
+          >
+            <Clapperboard className="w-4 h-4 text-[#25D366] shrink-0" />
+            <span>Watch Premieres — 100% FREE (No Login Needed)</span>
+          </button>
+        )}
 
         {/* Concise Member Benefits */}
         <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-gray-400">

@@ -1727,8 +1727,14 @@ export const VideoPlayerModal: React.FC = () => {
                   <h1 className="text-lg font-black text-white font-['Outfit'] leading-tight">
                     {item.title}
                   </h1>
-                  <span className="shrink-0 px-2 py-0.5 rounded bg-[#E50914] text-white text-[10px] font-black uppercase tracking-wider">
-                    MovieKart
+                  <span
+                    className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${
+                      item.isPremiere
+                        ? 'bg-[#25D366] text-black'
+                        : 'bg-[#E50914] text-white'
+                    }`}
+                  >
+                    {item.isPremiere ? 'FREE Premiere' : 'MovieKart'}
                   </span>
                 </div>
                 {item.subTitle && (
@@ -1831,7 +1837,7 @@ export const VideoPlayerModal: React.FC = () => {
                   </select>
                 )}
 
-                {!isDownloaded && !isYouTube && !item.isTrailer && (
+                {!isDownloaded && !isYouTube && !item.isTrailer && !item.isPremiere && (
                   <button
                     type="button"
                     onClick={() =>
@@ -1857,12 +1863,14 @@ export const VideoPlayerModal: React.FC = () => {
                   className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>Back to Movies</span>
+                  <span>{item.isPremiere ? 'Back to Premieres' : 'Back to Movies'}</span>
                 </button>
               </div>
 
-              {parentMovie?.synopsis && (
-                <p className="text-xs text-gray-400 leading-relaxed">{parentMovie.synopsis}</p>
+              {(item.description || parentMovie?.synopsis) && (
+                <p className="text-xs text-gray-400 leading-relaxed">
+                  {item.description || parentMovie?.synopsis}
+                </p>
               )}
             </>
           )}

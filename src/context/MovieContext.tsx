@@ -73,8 +73,11 @@ import {
   TrialStatus,
   MusicVideo,
   MusicCategory,
-  MUSIC_VIDEO_CATEGORIES
+  MUSIC_VIDEO_CATEGORIES,
+  Premiere,
+  PremiereStatusMode
 } from '../types';
+import { resolvePremiereStatus } from '../lib/premieres';
 
 interface MovieContextType {
   contentMode: ContentMode;
@@ -86,6 +89,9 @@ interface MovieContextType {
   tvShowsLoading: boolean;
   musicVideos: MusicVideo[];
   musicVideosLoading: boolean;
+  premieres: Premiere[];
+  premieresLoading: boolean;
+  remindedPremiereIds: string[];
   liveChannels: LiveTVChannel[];
   activeLiveChannel: LiveTVChannel | null;
   users: UserAccount[];
@@ -177,6 +183,9 @@ interface MovieContextType {
   playMusicVideo: (video: MusicVideo) => void;
   toggleLikeMusicVideo: (musicVideoId: string) => Promise<void>;
   isMusicVideoLiked: (musicVideoId: string) => boolean;
+  playPremiere: (premiere: Premiere) => void;
+  togglePremiereReminder: (premiereId: string) => Promise<void>;
+  isPremiereReminded: (premiereId: string) => boolean;
   closePlayer: () => void;
 
   // Details
@@ -256,6 +265,21 @@ interface MovieContextType {
   }) => Promise<void>;
   updateMusicVideo: (video: MusicVideo) => Promise<void>;
   deleteMusicVideo: (musicVideoId: string) => Promise<void>;
+  addPremiere: (premiere: {
+    title: string;
+    description: string;
+    posterUrl: string;
+    backdropUrl?: string;
+    videoUrl: string;
+    vjName?: string;
+    genre?: string;
+    duration?: string;
+    durationMinutes?: number;
+    startTime: number;
+    statusOverride?: PremiereStatusMode;
+  }) => Promise<void>;
+  updatePremiere: (premiere: Premiere) => Promise<void>;
+  deletePremiere: (premiereId: string) => Promise<void>;
   addEpisodeToShow: (params: {
     showTitle: string;
     posterUrl?: string;
@@ -305,6 +329,7 @@ const STORAGE_KEYS = {
   POSTER_SESSION: 'moviekart_ug_poster_session',
   ADMIN_EMAIL: 'moviekart_ug_admin_email',
   LIKED_MUSIC_VIDEOS: 'moviekart_ug_liked_music_videos',
+  PREMIERE_REMINDERS: 'moviekart_ug_premiere_reminders',
 };
 
 function parseTimestampMs(val: unknown): number {
@@ -353,6 +378,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [likedMusicVideoIds, setLikedMusicVideoIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.LIKED_MUSIC_VIDEOS);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [premieres, setPremieres] = useState<Premiere[]>([]);
+  const [premieresLoading, setPremieresLoading] = useState<boolean>(true);
+  const [remindedPremiereIds, setRemindedPremiereIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.PREMIERE_REMINDERS);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -487,9 +523,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return path.endsWith('/poster') || hash === '#/poster';
   };
 
+  const isPremieresPath = () => {
+    if (typeof window === 'undefined') return false;
+    const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const hash = window.location.hash.replace(/\/+$/, '').toLowerCase();
+    return path.endsWith('/premieres') || hash === '#/premieres';
+  };
+
   const [activeTab, setActiveTabState] = useState<ActiveTab>(() => {
     if (isAdminPath()) return 'admin';
     if (isPosterPath()) return 'poster';
+    if (isPremieresPath()) return 'premieres';
     // Auto-open Downloads tab immediately when MovieKart opens offline
     if (typeof navigator !== 'undefined' && !navigator.onLine) return 'downloads';
     return 'home';
@@ -502,7 +546,14 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         window.history.pushState({}, '', '/admin');
       } else if (tab === 'poster' && !isPosterPath()) {
         window.history.pushState({}, '', '/poster');
-      } else if (tab !== 'admin' && tab !== 'poster' && (isAdminPath() || isPosterPath())) {
+      } else if (tab === 'premieres' && !isPremieresPath()) {
+        window.history.pushState({}, '', '/premieres');
+      } else if (
+        tab !== 'admin' &&
+        tab !== 'poster' &&
+        tab !== 'premieres' &&
+        (isAdminPath() || isPosterPath() || isPremieresPath())
+      ) {
         window.history.pushState({}, '', '/');
       }
     }
@@ -510,7 +561,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   useEffect(() => {
     const syncRoute = () => {
-      setActiveTabState(isAdminPath() ? 'admin' : isPosterPath() ? 'poster' : 'home');
+      setActiveTabState(
+        isAdminPath() ? 'admin' : isPosterPath() ? 'poster' : isPremieresPath() ? 'premieres' : 'home'
+      );
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -1032,6 +1085,67 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       },
       () => {
         setMusicVideosLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
+  // 4c. Real-time Firestore listener for dedicated "premieres" collection (100% FREE for all users)
+  useEffect(() => {
+    const premieresRef = collection(db, 'premieres');
+    const unsubscribe = onSnapshot(
+      premieresRef,
+      (snapshot) => {
+        const list: Premiere[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          const rawOverride = typeof data.statusOverride === 'string' ? data.statusOverride : 'auto';
+          const statusOverride: PremiereStatusMode =
+            rawOverride === 'live' || rawOverride === 'upcoming' || rawOverride === 'past'
+              ? rawOverride
+              : 'auto';
+          const startTime = parseTimestampMs(data.startTime) || parseTimestampMs(data.createdAt) || Date.now();
+          const durationMinutes =
+            typeof data.durationMinutes === 'number' && Number.isFinite(data.durationMinutes)
+              ? Math.max(15, Math.floor(data.durationMinutes))
+              : 120;
+          const rawViews =
+            typeof data.viewsCount === 'number' && Number.isFinite(data.viewsCount)
+              ? Math.max(0, Math.floor(data.viewsCount))
+              : 0;
+          const rawReminders =
+            typeof data.reminderCount === 'number' && Number.isFinite(data.reminderCount)
+              ? Math.max(0, Math.floor(data.reminderCount))
+              : 0;
+
+          return {
+            id: docSnap.id,
+            title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Untitled Premiere',
+            description: typeof data.description === 'string' ? data.description.trim() : '',
+            posterUrl: typeof data.posterUrl === 'string' ? data.posterUrl.trim() : '',
+            backdropUrl: typeof data.backdropUrl === 'string' ? data.backdropUrl.trim() : '',
+            videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl.trim() : '',
+            vjName: typeof data.vjName === 'string' ? data.vjName.trim() : undefined,
+            genre: typeof data.genre === 'string' ? data.genre.trim() : undefined,
+            duration: typeof data.duration === 'string' && data.duration.trim() ? data.duration.trim() : `${Math.floor(durationMinutes / 60)}h ${String(durationMinutes % 60).padStart(2, '0')}m`,
+            durationMinutes,
+            startTime,
+            statusOverride,
+            isFree: true, // Always 100% FREE — never paid
+            viewsCount: rawViews,
+            reminderCount: rawReminders,
+            createdAt: parseTimestampMs(data.createdAt) || 0,
+            createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+            createdByEmail: typeof data.createdByEmail === 'string' ? data.createdByEmail : undefined,
+          };
+        });
+
+        list.sort((a, b) => (b.createdAt || b.startTime) - (a.createdAt || a.startTime));
+        setPremieres(list);
+        setPremieresLoading(false);
+      },
+      () => {
+        setPremieresLoading(false);
       }
     );
 
@@ -1808,7 +1922,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const incrementMediaViews = async (
-    collectionName: 'movies' | 'tvshows' | 'musicVideos',
+    collectionName: 'movies' | 'tvshows' | 'musicVideos' | 'premieres',
     docId: string
   ) => {
     if (!docId) return;
@@ -1826,6 +1940,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       );
       setSelectedShowForDetails((prev) =>
         prev && prev.id === docId ? { ...prev, viewsCount: (prev.viewsCount || 0) + 1 } : prev
+      );
+    } else if (collectionName === 'premieres') {
+      setPremieres((prev) =>
+        prev.map((p) => (p.id === docId ? { ...p, viewsCount: (p.viewsCount || 0) + 1 } : p))
       );
     } else {
       setMusicVideos((prev) =>
@@ -2071,6 +2189,82 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           console.warn('Music video like Firestore update skipped:', err);
         }
       }
+    }
+  };
+
+  // ALL Premieres are 100% FREE — NO payment, NO subscription, NO coins, NO login required!
+  const playPremiere = (premiere: Premiere) => {
+    const cleanUrl = (premiere.videoUrl || '').trim();
+    if (!cleanUrl) {
+      showToast('Video link for this premiere will be available shortly.');
+      return;
+    }
+
+    const liveStatus = resolvePremiereStatus(premiere, Date.now());
+    void incrementMediaViews('premieres', premiere.id);
+    requestCinemaFullscreenLandscape();
+    setSelectedVJTrack(null);
+    setCurrentlyPlayingItem({
+      id: `premiere_${premiere.id}`,
+      premiereId: premiere.id,
+      isPremiere: true,
+      premiereStatus: liveStatus,
+      title: premiere.title,
+      subTitle:
+        liveStatus === 'live'
+          ? `LIVE Premiere · FREE${premiere.vjName ? ` · ${premiere.vjName}` : ''}`
+          : `Premiere Movie · FREE${premiere.vjName ? ` · ${premiere.vjName}` : ''}`,
+      description: premiere.description,
+      duration: premiere.duration,
+      videoUrl: cleanUrl,
+      posterUrl: premiere.posterUrl,
+      backdropUrl: premiere.backdropUrl || premiere.posterUrl,
+      quality: 'HD FREE',
+    });
+  };
+
+  const isPremiereReminded = (premiereId: string) => remindedPremiereIds.includes(premiereId);
+
+  const togglePremiereReminder = async (premiereId: string) => {
+    const alreadyReminded = remindedPremiereIds.includes(premiereId);
+    const nextIds = alreadyReminded
+      ? remindedPremiereIds.filter((id) => id !== premiereId)
+      : Array.from(new Set([...remindedPremiereIds, premiereId]));
+
+    setRemindedPremiereIds(nextIds);
+    try {
+      localStorage.setItem(STORAGE_KEYS.PREMIERE_REMINDERS, JSON.stringify(nextIds));
+    } catch {}
+
+    if (!alreadyReminded && typeof window !== 'undefined' && 'Notification' in window) {
+      try {
+        if (Notification.permission === 'default') {
+          void Notification.requestPermission();
+        }
+      } catch {}
+    }
+
+    const delta = alreadyReminded ? -1 : 1;
+    setPremieres((prev) =>
+      prev.map((p) =>
+        p.id === premiereId
+          ? { ...p, reminderCount: Math.max(0, (p.reminderCount || 0) + delta) }
+          : p
+      )
+    );
+
+    showToast(
+      alreadyReminded
+        ? 'Premiere reminder removed.'
+        : 'Reminder set — FREE! We will alert you when the premiere starts.'
+    );
+
+    try {
+      await updateDoc(doc(db, 'premieres', premiereId), {
+        reminderCount: increment(delta),
+      });
+    } catch {
+      // Guest reminder still works cleanly via localStorage without requiring login
     }
   };
 
@@ -2901,6 +3095,112 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `musicVideos/${musicVideoId}`);
       console.error('Firestore Delete Music Video Error:', JSON.stringify(info));
       showToast('Failed to delete music video from Firestore.');
+    }
+  };
+
+  // Firestore Premieres CRUD (100% FREE by default — no payment, no subscription, no coins, no login)
+  const addPremiere = async (premiereData: {
+    title: string;
+    description: string;
+    posterUrl: string;
+    backdropUrl?: string;
+    videoUrl: string;
+    vjName?: string;
+    genre?: string;
+    duration?: string;
+    durationMinutes?: number;
+    startTime: number;
+    statusOverride?: PremiereStatusMode;
+  }) => {
+    if (!isAdminAuthenticated) {
+      showToast('Admin sign-in required to add premieres.');
+      throw new Error('Admin authentication required');
+    }
+
+    const authorUid = adminAuth.currentUser?.uid || staffEmail || 'admin';
+    const authorEmail = staffEmail || adminAuth.currentUser?.email?.toLowerCase() || '';
+    const durationMinutes = Math.max(15, Math.floor(Number(premiereData.durationMinutes) || 120));
+
+    const payload = {
+      title: premiereData.title.trim(),
+      description: premiereData.description.trim(),
+      posterUrl: premiereData.posterUrl.trim(),
+      backdropUrl: (premiereData.backdropUrl || premiereData.posterUrl).trim(),
+      videoUrl: premiereData.videoUrl.trim(),
+      vjName: (premiereData.vjName || '').trim(),
+      genre: (premiereData.genre || 'Ugandan Hits').trim(),
+      duration:
+        (premiereData.duration || '').trim() ||
+        `${Math.floor(durationMinutes / 60)}h ${String(durationMinutes % 60).padStart(2, '0')}m`,
+      durationMinutes,
+      startTime: Number(premiereData.startTime) || Date.now(),
+      statusOverride: premiereData.statusOverride || 'auto',
+      isFree: true,
+      viewsCount: 0,
+      reminderCount: 0,
+      createdAt: serverTimestamp(),
+      createdBy: authorUid,
+      createdByEmail: authorEmail,
+    };
+
+    try {
+      await addDoc(collection(adminAuth.currentUser ? adminDb : db, 'premieres'), payload);
+      showToast(`Published FREE Premiere "${payload.title}"!`);
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.CREATE, 'premieres');
+      console.error('Firestore Add Premiere Error:', JSON.stringify(info));
+      showToast('Failed to save premiere to Firestore. Check permissions.');
+      throw error;
+    }
+  };
+
+  const updatePremiere = async (updatedPremiere: Premiere) => {
+    if (!isAdminAuthenticated) {
+      showToast('Admin sign-in required to update premieres.');
+      throw new Error('Admin authentication required');
+    }
+
+    const durationMinutes = Math.max(15, Math.floor(Number(updatedPremiere.durationMinutes) || 120));
+
+    try {
+      await updateDoc(doc(adminAuth.currentUser ? adminDb : db, 'premieres', updatedPremiere.id), {
+        title: updatedPremiere.title.trim(),
+        description: (updatedPremiere.description || '').trim(),
+        posterUrl: updatedPremiere.posterUrl.trim(),
+        backdropUrl: (updatedPremiere.backdropUrl || updatedPremiere.posterUrl).trim(),
+        videoUrl: updatedPremiere.videoUrl.trim(),
+        vjName: (updatedPremiere.vjName || '').trim(),
+        genre: (updatedPremiere.genre || 'Ugandan Hits').trim(),
+        duration:
+          (updatedPremiere.duration || '').trim() ||
+          `${Math.floor(durationMinutes / 60)}h ${String(durationMinutes % 60).padStart(2, '0')}m`,
+        durationMinutes,
+        startTime: Number(updatedPremiere.startTime) || Date.now(),
+        statusOverride: updatedPremiere.statusOverride || 'auto',
+        isFree: true,
+      });
+      showToast(`Updated FREE Premiere "${updatedPremiere.title}"`);
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `premieres/${updatedPremiere.id}`);
+      console.error('Firestore Update Premiere Error:', JSON.stringify(info));
+      showToast('Failed to update premiere in Firestore.');
+      throw error;
+    }
+  };
+
+  const deletePremiere = async (premiereId: string) => {
+    if (!isAdminAuthenticated) {
+      showToast('Admin sign-in required to delete premieres.');
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(adminAuth.currentUser ? adminDb : db, 'premieres', premiereId));
+      showToast('Premiere deleted from Firestore');
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `premieres/${premiereId}`);
+      console.error('Firestore Delete Premiere Error:', JSON.stringify(info));
+      showToast('Failed to delete premiere from Firestore.');
     }
   };
 
@@ -4246,6 +4546,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         tvShowsLoading,
         musicVideos,
         musicVideosLoading,
+        premieres,
+        premieresLoading,
+        remindedPremiereIds,
         liveChannels,
         activeLiveChannel,
         users,
@@ -4300,6 +4603,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         playMusicVideo,
         toggleLikeMusicVideo,
         isMusicVideoLiked,
+        playPremiere,
+        togglePremiereReminder,
+        isPremiereReminded,
         closePlayer,
         openMovieDetails,
         closeMovieDetails,
@@ -4334,6 +4640,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         addMusicVideo,
         updateMusicVideo,
         deleteMusicVideo,
+        addPremiere,
+        updatePremiere,
+        deletePremiere,
         addEpisodeToShow,
         deleteTVShow,
         openLiveChannel,

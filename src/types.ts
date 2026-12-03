@@ -67,7 +67,31 @@ export interface MusicVideo {
   createdByEmail?: string;
 }
 
-export type ContentMode = 'movies' | 'tvshows' | 'livetv' | 'music';
+export type PremiereStatus = 'live' | 'upcoming' | 'past';
+export type PremiereStatusMode = 'auto' | PremiereStatus;
+
+export interface Premiere {
+  id: string;
+  title: string;
+  description: string;
+  posterUrl: string;
+  backdropUrl?: string;
+  videoUrl: string;
+  vjName?: string;
+  genre?: string;
+  duration?: string;
+  durationMinutes?: number;
+  startTime: number; // Unix timestamp (ms)
+  statusOverride?: PremiereStatusMode;
+  isFree: true;
+  viewsCount?: number;
+  reminderCount?: number;
+  createdAt?: number;
+  createdBy?: string;
+  createdByEmail?: string;
+}
+
+export type ContentMode = 'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres';
 
 export type TrialStatus = 'Free Trial' | 'Paid' | 'Expired';
 
@@ -218,6 +242,10 @@ export interface PlayableItem {
   musicVideoId?: string;
   artist?: string;
   musicCategory?: MusicCategory;
+  isPremiere?: boolean;
+  premiereId?: string;
+  premiereStatus?: PremiereStatus;
+  description?: string;
   duration?: string;
   offlineOnly?: boolean;
   startTime?: number; // timestamp in seconds to resume playback from
@@ -312,6 +340,7 @@ export type ActiveTab =
   | 'home'
   | 'livetv'
   | 'music'
+  | 'premieres'
   | 'search'
   | 'watchlist'
   | 'downloads'

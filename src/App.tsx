@@ -11,6 +11,7 @@ import { TVShowDetailsModal } from './components/TVShowDetailsModal';
 import { TVShowsSection } from './components/TVShowsSection';
 import { LiveTVSection } from './components/LiveTVSection';
 import { MusicVideosSection } from './components/MusicVideosSection';
+import { PremieresSection } from './components/PremieresSection';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { SearchView } from './components/SearchView';
 import { WatchlistView } from './components/WatchlistView';
@@ -109,8 +110,51 @@ const MainContent: React.FC = () => {
     );
   }
 
+  // 0. FREE PREMIERES ACCESS: ALL Premieres are 100% FREE with NO login, NO payment, NO subscription required.
+  if (!currentUser && activeTab === 'premieres') {
+    return (
+      <div className="min-h-screen bg-[#070709] text-gray-100 flex flex-col font-['Plus_Jakarta_Sans'] pb-12">
+        {!currentlyPlayingItem && <Header />}
+        <main className="flex-1">
+          <PremieresSection />
+        </main>
+        {!currentlyPlayingItem && (
+          <footer className="border-t border-white/5 bg-[#0a0a0f] mt-10">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-gray-400">
+              <div className="text-center sm:text-left">
+                <p className="font-bold text-white font-['Outfit']">
+                  Movie<span className="text-[#E50914]">Kart</span> UG
+                </p>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  All Premieres are 100% FREE · Help &amp; Support:{' '}
+                  <span className="text-[#25D366] font-semibold">+256 741 094 332</span>
+                </p>
+              </div>
+              <a
+                href="https://wa.me/256741094332"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs shadow-md transition-all active:scale-95"
+              >
+                <span>WhatsApp Support: +256 741 094 332</span>
+              </a>
+            </div>
+          </footer>
+        )}
+        {toastMessage && (
+          <div className="fixed top-20 right-4 sm:right-8 z-50">
+            <div className="bg-[#181824] border border-red-500/50 text-white px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs sm:text-sm font-semibold backdrop-blur-md">
+              <span>{toastMessage}</span>
+            </div>
+          </div>
+        )}
+        <VideoPlayerModal />
+      </div>
+    );
+  }
+
   // 1. FORCE SIGN UP / LOGIN GATE: Block ALL online browsing until signed in,
-  //    EXCEPT when opening the app offline so users can always play their saved offline downloads.
+  //    EXCEPT Premieres (always 100% FREE, no login) and offline downloads.
   const isDeviceOffline = typeof navigator !== 'undefined' && !navigator.onLine;
   if (!currentUser && !isDeviceOffline) {
     return (
@@ -183,9 +227,13 @@ const MainContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#070709] text-gray-100 flex flex-col font-['Plus_Jakarta_Sans'] pb-24">
-      {/* Top Header with Movies / TV Shows Toggle & Locked Subscribe Button (hidden during playback) */}
+      {/* Top Header with Movies / TV Shows Toggle & Locked Subscribe Button (hidden during playback and on Premieres) */}
       {!currentlyPlayingItem && (
-        <Header onLockedSubscribeClick={() => setShowSubscriptionLockedModal(true)} />
+        <Header
+          onLockedSubscribeClick={
+            activeTab === 'premieres' ? undefined : () => setShowSubscriptionLockedModal(true)
+          }
+        />
       )}
 
       {/* Offline Mode Banner */}
@@ -352,6 +400,7 @@ const MainContent: React.FC = () => {
 
         {activeTab === 'livetv' && <LiveTVSection />}
         {activeTab === 'music' && <MusicVideosSection />}
+        {activeTab === 'premieres' && <PremieresSection />}
         {activeTab === 'search' && <SearchView />}
         {activeTab === 'watchlist' && <WatchlistView />}
         {activeTab === 'downloads' && <DownloadsView />}

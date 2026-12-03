@@ -37,6 +37,7 @@ import {
   KeyRound,
   LogOut,
   Music,
+  Clapperboard,
 } from 'lucide-react';
 import {
   Movie,
@@ -46,10 +47,17 @@ import {
   TrialStatus,
   MusicVideo,
   MusicCategory,
-  MUSIC_VIDEO_CATEGORIES
+  MUSIC_VIDEO_CATEGORIES,
+  Premiere,
+  PremiereStatusMode
 } from '../types';
 import { toYouTubeEmbedUrl } from '../lib/liveChannels';
 import { getUserTrialInfo } from '../lib/trial';
+import {
+  resolvePremiereStatus,
+  formatPremiereDateTime,
+  toDateTimeLocalValue
+} from '../lib/premieres';
 import { AdminInsightsView } from './AdminInsightsView';
 
 interface AdminDashboardProps {
@@ -61,6 +69,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     movies,
     tvShows,
     musicVideos,
+    premieres,
     users,
     addMovie,
     updateMovie,
@@ -68,6 +77,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     addMusicVideo,
     updateMusicVideo,
     deleteMusicVideo,
+    addPremiere,
+    updatePremiere,
+    deletePremiere,
     addEpisodeToShow,
     deleteTVShow,
     liveChannels,
@@ -82,6 +94,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     setUserBillingStatus,
     playMovie,
     playMusicVideo,
+    playPremiere,
     adminUser,
     adminAuthLoading,
     isAdminAuthenticated,
@@ -102,7 +115,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const isPosterPortal = portalMode === 'poster';
   const isPoster = isPosterPortal || adminRole === 'Poster';
   const [activeAdminTab, setActiveAdminTab] = useState<
-    'movies' | 'tvshows' | 'livetv' | 'music' | 'users' | 'subscriptions' | 'analytics' | 'team'
+    'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres' | 'users' | 'subscriptions' | 'analytics' | 'team'
   >('movies');
   const [posterContentSection, setPosterContentSection] = useState<
     'movies' | 'tvshows' | 'livetv' | 'music'
@@ -245,6 +258,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const [liveForm, setLiveForm] = useState(emptyLiveForm);
   const [liveLogoUploading, setLiveLogoUploading] = useState(false);
   const [savingLiveChannel, setSavingLiveChannel] = useState(false);
+
+  // Premiere Modal & Form states (Admin-only, always 100% FREE by default)
+  const [isPremiereModalOpen, setIsPremiereModalOpen] = useState(false);
+  const [editingPremiere, setEditingPremiere] = useState<Premiere | null>(null);
+  const [premierePosterUploading, setPremierePosterUploading] = useState(false);
+  const [premierePosterProgress, setPremierePosterProgress] = useState(0);
+  const [premiereVideoUploading, setPremiereVideoUploading] = useState(false);
+  const [premiereVideoProgress, setPremiereVideoProgress] = useState(0);
+  const [savingPremiere, setSavingPremiere] = useState(false);
+
+  const createEmptyPremiereForm = () => ({
+    title: '',
+    description: '',
+    posterUrl: '',
+    videoUrl: '',
+    vjName: 'VJ Junior',
+    genre: 'Ugandan Hits',
+    duration: '2h 00m',
+    durationMinutes: 120,
+    startTimeLocal: toDateTimeLocalValue(Date.now() + 2 * 60 * 60 * 1000),
+    statusOverride: 'auto' as PremiereStatusMode,
+  });
+
+  const [premiereForm, setPremiereForm] = useState(createEmptyPremiereForm);
 
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -604,6 +641,122 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       duration: video.duration || '3:30'
     });
     setIsAddMovieModalOpen(true);
+  };
+
+  const handleOpenAddPremiere = () => {
+    setEditingPremiere(null);
+    setPremiereForm(createEmptyPremiereForm());
+    setIsPremiereModalOpen(true);
+  };
+
+  const handleOpenEditPremiere = (premiere: Premiere) => {
+    setEditingPremiere(premiere);
+    setPremiereForm({
+      title: premiere.title,
+      description: premiere.description || '',
+      posterUrl: premiere.posterUrl || '',
+      videoUrl: premiere.videoUrl || '',
+      vjName: premiere.vjName || '',
+      genre: premiere.genre || 'Ugandan Hits',
+      duration: premiere.duration || '2h 00m',
+      durationMinutes: premiere.durationMinutes || 120,
+      startTimeLocal: toDateTimeLocalValue(premiere.startTime),
+      statusOverride: premiere.statusOverride || 'auto',
+    });
+    setIsPremiereModalOpen(true);
+  };
+
+  const handlePremierePosterUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPremierePosterUploading(true);
+    setPremierePosterProgress(0);
+    try {
+      const url = await uploadFileToStorage(file, 'posters', (p) => setPremierePosterProgress(Math.round(p)));
+      setPremiereForm((prev) => ({ ...prev, posterUrl: url }));
+      showToast('Premiere poster uploaded!');
+    } catch {
+      showToast('Premiere poster upload failed. Paste a poster URL instead.');
+    } finally {
+      setPremierePosterUploading(false);
+    }
+  };
+
+  const handlePremiereVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPremiereVideoUploading(true);
+    setPremiereVideoProgress(0);
+    try {
+      const url = await uploadFileToStorage(file, 'videos', (p) => setPremiereVideoProgress(Math.round(p)));
+      setPremiereForm((prev) => ({ ...prev, videoUrl: url }));
+      showToast('Premiere video uploaded!');
+    } catch {
+      showToast('Premiere video upload failed. Paste a video URL instead.');
+    } finally {
+      setPremiereVideoUploading(false);
+    }
+  };
+
+  const handleSavePremiere = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!premiereForm.title.trim()) {
+      showToast('Please enter a Premiere title.');
+      return;
+    }
+    if (
+      (premiereForm.statusOverride === 'live' || premiereForm.statusOverride === 'past') &&
+      !premiereForm.videoUrl.trim()
+    ) {
+      showToast('Please add a Video URL for a Live or Past premiere.');
+      return;
+    }
+
+    const parsedStart = Date.parse(premiereForm.startTimeLocal);
+    const startTime = Number.isNaN(parsedStart) ? Date.now() : parsedStart;
+    const durationMinutes = Math.max(15, Number(premiereForm.durationMinutes) || 120);
+
+    setSavingPremiere(true);
+    try {
+      if (editingPremiere) {
+        await updatePremiere({
+          ...editingPremiere,
+          title: premiereForm.title.trim(),
+          description: premiereForm.description.trim(),
+          posterUrl: premiereForm.posterUrl.trim(),
+          backdropUrl: premiereForm.posterUrl.trim(),
+          videoUrl: premiereForm.videoUrl.trim(),
+          vjName: premiereForm.vjName.trim(),
+          genre: premiereForm.genre.trim(),
+          duration: premiereForm.duration.trim(),
+          durationMinutes,
+          startTime,
+          statusOverride: premiereForm.statusOverride,
+          isFree: true,
+        });
+      } else {
+        await addPremiere({
+          title: premiereForm.title.trim(),
+          description: premiereForm.description.trim(),
+          posterUrl: premiereForm.posterUrl.trim(),
+          backdropUrl: premiereForm.posterUrl.trim(),
+          videoUrl: premiereForm.videoUrl.trim(),
+          vjName: premiereForm.vjName.trim(),
+          genre: premiereForm.genre.trim(),
+          duration: premiereForm.duration.trim(),
+          durationMinutes,
+          startTime,
+          statusOverride: premiereForm.statusOverride,
+        });
+      }
+      setIsPremiereModalOpen(false);
+      setEditingPremiere(null);
+      setActiveAdminTab('premieres');
+    } catch {
+      // Error toast already shown in context
+    } finally {
+      setSavingPremiere(false);
+    }
   };
 
   const handleMusicThumbFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1032,6 +1185,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               >
                 <Radio className="w-4 h-4" />
                 <span>Add Live TV</span>
+              </button>
+
+              <button
+                onClick={handleOpenAddPremiere}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#25D366] border border-[#25D366]/40 font-bold text-xs sm:text-sm rounded-xl transition-all cursor-pointer"
+              >
+                <Clapperboard className="w-4 h-4" />
+                <span>Add Premiere</span>
               </button>
 
               <button
@@ -1562,6 +1723,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             >
               <Music className="w-4 h-4" />
               <span className="tabular-nums">Music Videos ({musicVideos.length})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveAdminTab('premieres')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0 ${
+                activeAdminTab === 'premieres'
+                  ? 'bg-[#E50914] text-white shadow-md'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Clapperboard className="w-4 h-4" />
+              <span className="tabular-nums">Premieres ({premieres.length})</span>
             </button>
 
             <button
@@ -2104,6 +2277,174 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3C: FREE PREMIERES MANAGEMENT (100% FREE by default — no payment, no login) */}
+      {activeAdminTab === 'premieres' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-white">Premieres Catalogue (100% FREE)</h3>
+              <p className="text-xs text-gray-400">
+                Every Premiere added here is 100% FREE for all users — no payment, no subscription, no coins, no login required.
+              </p>
+            </div>
+            <button
+              onClick={handleOpenAddPremiere}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#25D366] hover:bg-[#1ebe5d] text-black text-xs font-extrabold rounded-xl cursor-pointer shadow-md shadow-[#25D366]/20"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Premiere</span>
+            </button>
+          </div>
+
+          {premieres.length === 0 ? (
+            <div className="p-12 rounded-3xl bg-[#121217] border border-white/5 text-center space-y-4">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-[#25D366]/15 text-[#25D366] flex items-center justify-center">
+                <Clapperboard className="w-8 h-8" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-white">No Premieres added yet</h3>
+                <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
+                  Add a LIVE, UPCOMING, or PAST premiere movie. All premieres are automatically 100% FREE for everyone.
+                </p>
+              </div>
+              <button
+                onClick={handleOpenAddPremiere}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add First Premiere</span>
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl bg-[#121217] border border-white/5">
+              <table className="w-full text-left text-xs sm:text-sm text-gray-300">
+                <thead className="bg-[#181822] text-[11px] uppercase font-bold text-gray-400 border-b border-white/5">
+                  <tr>
+                    <th className="py-3 px-4">Premiere</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Schedule</th>
+                    <th className="py-3 px-4">Access</th>
+                    <th className="py-3 px-4">Views</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {premieres.map((premiere) => {
+                    const computedStatus = resolvePremiereStatus(premiere, Date.now());
+                    return (
+                      <tr key={premiere.id} className="hover:bg-white/5 transition-colors">
+                        <td className="py-3 px-4 flex items-center gap-3">
+                          <img
+                            src={premiere.posterUrl || '/pwa-192x192.png'}
+                            alt={premiere.title}
+                            referrerPolicy="no-referrer"
+                            className="w-14 h-9 rounded-lg object-cover shrink-0 bg-black"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-white line-clamp-1">{premiere.title}</p>
+                            <p className="text-[11px] text-gray-400 truncate">
+                              {premiere.genre || 'Premiere'}
+                              {premiere.vjName ? ` · ${premiere.vjName}` : ''}
+                            </p>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          {computedStatus === 'live' && (
+                            <span className="px-2 py-0.5 rounded bg-[#E50914] text-white text-[10px] font-extrabold uppercase">
+                              LIVE
+                            </span>
+                          )}
+                          {computedStatus === 'upcoming' && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-extrabold uppercase">
+                              UPCOMING
+                            </span>
+                          )}
+                          {computedStatus === 'past' && (
+                            <span className="px-2 py-0.5 rounded bg-white/10 text-gray-200 text-[10px] font-extrabold uppercase">
+                              PAST
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-gray-300 whitespace-nowrap">
+                          {formatPremiereDateTime(premiere.startTime)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="text-xs font-extrabold text-[#25D366]">100% FREE</span>
+                        </td>
+                        <td className="py-3 px-4 text-xs tabular-nums">
+                          {Math.max(0, premiere.viewsCount || 0).toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {computedStatus !== 'live' && (
+                              <button
+                                onClick={() =>
+                                  void updatePremiere({
+                                    ...premiere,
+                                    statusOverride: 'live',
+                                    isFree: true,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-[#E50914]/20 hover:bg-[#E50914] text-red-300 hover:text-white text-[11px] font-bold cursor-pointer"
+                                title="Set LIVE Now"
+                              >
+                                Go Live
+                              </button>
+                            )}
+                            {computedStatus === 'live' && (
+                              <button
+                                onClick={() =>
+                                  void updatePremiere({
+                                    ...premiere,
+                                    statusOverride: 'past',
+                                    isFree: true,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-200 text-[11px] font-bold cursor-pointer"
+                                title="End Live & Switch to Watch the movie - FREE"
+                              >
+                                Mark Past
+                              </button>
+                            )}
+                            {premiere.videoUrl && (
+                              <button
+                                onClick={() => playPremiere(premiere)}
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-[#E50914] text-gray-300 hover:text-white cursor-pointer"
+                                title="Preview Premiere"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              onClick={() => handleOpenEditPremiere(premiere)}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white cursor-pointer"
+                              title="Edit Premiere"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                if (window.confirm(`Delete premiere "${premiere.title}"?`)) {
+                                  void deletePremiere(premiere.id);
+                                }
+                              }}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-red-600/20 text-gray-400 hover:text-red-400 cursor-pointer"
+                              title="Delete Premiere"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -3784,6 +4125,228 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 >
                   {inviteSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>Send Invite</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* FORM MODAL: ADMIN > ADD / EDIT FREE PREMIERE */}
+      {isPremiereModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
+          <div className="relative w-full max-w-2xl bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8">
+            <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-4">
+              <h3 className="text-lg font-bold text-white font-['Outfit'] flex items-center gap-2">
+                <Clapperboard className="w-5 h-5 text-[#25D366]" />
+                <span>{editingPremiere ? 'Edit Free Premiere' : 'Add Premiere (100% FREE)'}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPremiereModalOpen(false);
+                  setEditingPremiere(null);
+                }}
+                className="p-1 rounded-lg text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-[#25D366]/10 border border-[#25D366]/30 text-xs text-emerald-200 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[#25D366] shrink-0" />
+              <span>
+                All Premieres are <strong className="text-white">100% FREE by default</strong> — no payment, no subscription, no coins, and no login required to watch.
+              </span>
+            </div>
+
+            <form onSubmit={handleSavePremiere} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    Premiere Title <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={premiereForm.title}
+                    onChange={(e) => setPremiereForm({ ...premiereForm, title: e.target.value })}
+                    placeholder="e.g. Kampala Night Heist — Grand Premiere"
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">Premiere Status</label>
+                  <select
+                    value={premiereForm.statusOverride}
+                    onChange={(e) =>
+                      setPremiereForm({
+                        ...premiereForm,
+                        statusOverride: e.target.value as PremiereStatusMode,
+                      })
+                    }
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  >
+                    <option value="auto">Auto (Follow Scheduled Start Time)</option>
+                    <option value="live">LIVE Now (&ldquo;Join now - FREE&rdquo;)</option>
+                    <option value="upcoming">UPCOMING (&ldquo;Remind Me - FREE&rdquo; + Countdown)</option>
+                    <option value="past">PAST (&ldquo;Watch the movie - FREE&rdquo;)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    Start Date &amp; Time
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={premiereForm.startTimeLocal}
+                    onChange={(e) =>
+                      setPremiereForm({ ...premiereForm, startTimeLocal: e.target.value })
+                    }
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">Genre</label>
+                  <input
+                    type="text"
+                    value={premiereForm.genre}
+                    onChange={(e) => setPremiereForm({ ...premiereForm, genre: e.target.value })}
+                    placeholder="e.g. Ugandan Hits, Action, Drama"
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">VJ / Host (Optional)</label>
+                  <input
+                    type="text"
+                    value={premiereForm.vjName}
+                    onChange={(e) => setPremiereForm({ ...premiereForm, vjName: e.target.value })}
+                    placeholder="e.g. VJ Junior"
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">Display Duration</label>
+                  <input
+                    type="text"
+                    value={premiereForm.duration}
+                    onChange={(e) => setPremiereForm({ ...premiereForm, duration: e.target.value })}
+                    placeholder="e.g. 2h 00m"
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    Live Window (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={600}
+                    value={premiereForm.durationMinutes}
+                    onChange={(e) =>
+                      setPremiereForm({
+                        ...premiereForm,
+                        durationMinutes: Math.max(15, Number(e.target.value) || 120),
+                      })
+                    }
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1">
+                  Poster / Cover Image URL
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={premiereForm.posterUrl}
+                    onChange={(e) => setPremiereForm({ ...premiereForm, posterUrl: e.target.value })}
+                    placeholder="https://... poster image URL"
+                    className="flex-1 bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold cursor-pointer shrink-0">
+                    <UploadCloud className="w-4 h-4 text-[#25D366]" />
+                    <span>
+                      {premierePosterUploading ? `${premierePosterProgress}%` : 'Upload Poster'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePremierePosterUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1">
+                  Video URL (Direct MP4 / Google Drive / YouTube)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={premiereForm.videoUrl}
+                    onChange={(e) => setPremiereForm({ ...premiereForm, videoUrl: e.target.value })}
+                    placeholder="https://... direct video, Google Drive, or YouTube link"
+                    className="flex-1 bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                  />
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold cursor-pointer shrink-0">
+                    <UploadCloud className="w-4 h-4 text-[#E50914]" />
+                    <span>
+                      {premiereVideoUploading ? `${premiereVideoProgress}%` : 'Upload Video'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={handlePremiereVideoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1">Description</label>
+                <textarea
+                  rows={3}
+                  value={premiereForm.description}
+                  onChange={(e) =>
+                    setPremiereForm({ ...premiereForm, description: e.target.value })
+                  }
+                  placeholder="Short synopsis about this free MovieKart UG Premiere..."
+                  className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPremiereModalOpen(false);
+                    setEditingPremiere(null);
+                  }}
+                  className="px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPremiere || premierePosterUploading || premiereVideoUploading}
+                  className="px-5 py-2.5 bg-[#25D366] hover:bg-[#1ebe5d] disabled:opacity-60 text-black font-extrabold rounded-xl shadow-md shadow-[#25D366]/25 flex items-center gap-2 cursor-pointer"
+                >
+                  {savingPremiere && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{editingPremiere ? 'Save Premiere' : 'Publish FREE Premiere'}</span>
                 </button>
               </div>
             </form>

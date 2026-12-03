@@ -1,6 +1,6 @@
 import React from 'react';
 import { useMovieContext } from '../context/MovieContext';
-import { Search, Wifi, WifiOff, Film, Tv, Heart, DownloadCloud, Radio, Lock, Music } from 'lucide-react';
+import { Search, Wifi, WifiOff, Film, Tv, Heart, DownloadCloud, Radio, Lock, Music, Clapperboard } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
@@ -27,8 +27,12 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
   const activeDownloadsCount = downloads.filter((d) => d.status === 'downloading').length;
   const isLiveTVActive = activeTab === 'livetv';
   const isMusicActive = activeTab === 'music';
+  const isPremieresActive = activeTab === 'premieres';
   const showLockedSubscribe =
-    activeTab !== 'admin' && activeTab !== 'poster' && Boolean(onLockedSubscribeClick);
+    activeTab !== 'admin' &&
+    activeTab !== 'poster' &&
+    activeTab !== 'premieres' &&
+    Boolean(onLockedSubscribeClick);
 
   const renderPrimaryTabs = () => (
     <nav
@@ -99,6 +103,22 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
         <span>Music Videos</span>
       </button>
 
+      <button
+        type="button"
+        onClick={() => {
+          setContentMode('premieres');
+          setActiveTab('premieres');
+        }}
+        className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+          isPremieresActive
+            ? 'bg-[#E50914] text-white shadow-md shadow-red-600/30'
+            : 'text-gray-300 hover:text-white'
+        }`}
+      >
+        <Clapperboard className={`w-3.5 h-3.5 shrink-0 ${isPremieresActive ? 'text-white' : 'text-[#25D366]'}`} />
+        <span>Premieres</span>
+      </button>
+
       {showLockedSubscribe && (
         <button
           type="button"
@@ -121,7 +141,9 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
           <button
             type="button"
             onClick={() => {
-              if (contentMode === 'livetv' || contentMode === 'music') setContentMode('movies');
+              if (contentMode === 'livetv' || contentMode === 'music' || contentMode === 'premieres') {
+                setContentMode('movies');
+              }
               setActiveTab('home');
             }}
             className="flex items-center gap-2 text-left focus:outline-none group shrink-0 cursor-pointer"
