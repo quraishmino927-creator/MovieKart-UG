@@ -34,6 +34,8 @@ export const BottomNavBar: React.FC = () => {
               onClick={() => {
                 if (item.id === 'livetv') {
                   setContentMode('livetv');
+                } else if (item.id === 'home') {
+                  setContentMode('movies');
                 }
                 setActiveTab(item.id);
               }}

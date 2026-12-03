@@ -2936,13 +2936,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               </button>
             </div>
 
-            {/* Content Type Selector: Type: Movie / TV / Music Video (shown when adding new content) */}
+            {/* Content Type Selector: Type: Movie / TV / Music Video (plus Premiere for Admin) */}
             {!editingMovie && !editingMusicVideo && (
               <div className="mb-5 p-3 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
                 <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-300">
-                  Type: Movie / TV / Music Video
+                  {isPoster ? 'Type: Movie / TV / Music Video' : 'Type: Movie / TV / Music Video / Premiere'}
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className={`grid gap-2 ${isPoster ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'}`}>
                   <button
                     type="button"
                     onClick={() => setAddContentType('movie')}
@@ -2979,6 +2979,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     <Music className="w-4 h-4" />
                     <span>Music Video</span>
                   </button>
+                  {!isPoster && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddMovieModalOpen(false);
+                        handleOpenAddPremiere();
+                      }}
+                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold border bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#25D366] border-[#25D366]/40 transition-all cursor-pointer"
+                    >
+                      <Clapperboard className="w-4 h-4" />
+                      <span>Premiere</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

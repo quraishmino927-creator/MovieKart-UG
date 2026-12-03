@@ -45,7 +45,14 @@ const PremiereCard: React.FC<PremiereCardProps> = ({
   return (
     <article className="flex flex-col rounded-2xl bg-[#121217] border border-white/10 overflow-hidden shadow-lg hover:border-white/20 transition-all duration-200">
       {/* Poster / Backdrop */}
-      <div className="relative aspect-video w-full overflow-hidden bg-[#181822]">
+      <div
+        onClick={() => {
+          if (status === 'live' || status === 'past') onPlay(premiere);
+        }}
+        className={`group relative aspect-video w-full overflow-hidden bg-[#181822] ${
+          status === 'live' || status === 'past' ? 'cursor-pointer' : ''
+        }`}
+      >
         {premiere.posterUrl && !imgError ? (
           <img
             src={premiere.posterUrl}
@@ -53,7 +60,7 @@ const PremiereCard: React.FC<PremiereCardProps> = ({
             onError={() => setImgError(true)}
             referrerPolicy="no-referrer"
             loading="lazy"
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-gradient-to-br from-[#201014] via-[#121218] to-black text-center">
@@ -64,6 +71,15 @@ const PremiereCard: React.FC<PremiereCardProps> = ({
 
         {/* Scrim for high-contrast media overlay */}
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+
+        {/* Hover Play Indicator for LIVE and PAST */}
+        {(status === 'live' || status === 'past') && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+            <div className="w-12 h-12 rounded-full bg-[#E50914] text-white flex items-center justify-center shadow-xl shadow-red-600/40">
+              <Play className="w-5 h-5 fill-white translate-x-0.5" />
+            </div>
+          </div>
+        )}
 
         {/* Status Indicator (top-left) */}
         <div className="absolute top-3 left-3 flex items-center gap-2">
@@ -353,7 +369,18 @@ export const PremieresSection: React.FC = () => {
             <div className="relative rounded-3xl overflow-hidden bg-[#121217] border border-white/10 shadow-2xl">
               <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
                 {/* Media Column */}
-                <div className="relative lg:col-span-7 aspect-video lg:aspect-auto lg:min-h-[340px] bg-[#181822] overflow-hidden">
+                <div
+                  onClick={() => {
+                    if (featuredEntry.status === 'live' || featuredEntry.status === 'past') {
+                      playPremiere(featuredEntry.premiere);
+                    }
+                  }}
+                  className={`group relative lg:col-span-7 aspect-video lg:aspect-auto lg:min-h-[340px] bg-[#181822] overflow-hidden ${
+                    featuredEntry.status === 'live' || featuredEntry.status === 'past'
+                      ? 'cursor-pointer'
+                      : ''
+                  }`}
+                >
                   {(featuredEntry.premiere.backdropUrl || featuredEntry.premiere.posterUrl) &&
                   !heroImgError ? (
                     <img
@@ -361,7 +388,7 @@ export const PremieresSection: React.FC = () => {
                       alt={featuredEntry.premiere.title}
                       onError={() => setHeroImgError(true)}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#241016] via-[#111117] to-black p-8">
