@@ -38,42 +38,46 @@ import {
   buildHttpsVideoProxyUrl
 } from '../lib/offlineDownloads';
 
-type QualityOption = '480p' | '720p' | '1080p';
+type QualityMode = 'auto' | '480p' | '720p' | '1080p';
+type ActiveQuality = '480p' | '720p' | '1080p';
 
-const TARGET_BUFFER_SECONDS = 30;
+const INITIAL_BUFFER_SECONDS = 2;
+const AUTO_INITIAL_480P_MS = 10000;
 const MAIN_LINK_TIMEOUT_MS = 5000;
-const AUTO_QUALITY_STALL_MS = 5000;
 const SERVER_BUSY_AUTO_RETRY_MS = 3500;
 
-const QUALITY_OPTIONS: { value: QualityOption; label: string; hint: string }[] = [
+const QUALITY_OPTIONS: { value: QualityMode; label: string; hint: string }[] = [
+  { value: 'auto', label: 'Auto (480p → HD)', hint: 'Fast 480p start for 10s, upgrades when stable' },
   { value: '480p', label: '480p Data Saver', hint: 'Fastest on slow mobile networks' },
-  { value: '720p', label: '720p HD', hint: 'Balanced HD & 2x faster mobile load' },
+  { value: '720p', label: '720p HD (Default)', hint: 'Balanced HD & 2x faster load' },
   { value: '1080p', label: '1080p Full HD', hint: 'Best detail on fast WiFi' },
 ];
 
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5];
 
-const detectMobileViewport = (): boolean =>
-  typeof window !== 'undefined' && Math.min(window.innerWidth, window.innerHeight) < 768;
+const formatCompactMB = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1) return `${Math.max(0.1, Number(mb.toFixed(1)))}MB`;
+  if (mb < 10) return `${Number(mb.toFixed(1))}MB`;
+  return `${Math.round(mb)}MB`;
+};
 
-const getDefaultQuality = (isMobileViewport: boolean): QualityOption => {
+const getStableAutoTargetQuality = (): ActiveQuality => {
   if (typeof navigator !== 'undefined') {
     const nav = navigator as Navigator & {
-      connection?: { type?: string; effectiveType?: string; saveData?: boolean };
+      connection?: { type?: string; effectiveType?: string; downlink?: number; saveData?: boolean };
     };
     const conn = nav.connection;
     if (conn?.saveData) return '480p';
-    if (conn?.type === 'wifi' || conn?.type === 'ethernet') return '1080p';
-    if (conn?.type === 'cellular') return '720p';
-    if (
-      conn?.effectiveType === 'slow-2g' ||
-      conn?.effectiveType === '2g' ||
-      conn?.effectiveType === '3g'
-    ) {
+    if (conn?.type === 'wifi' || conn?.type === 'ethernet') {
+      if (!conn.downlink || conn.downlink >= 5) return '1080p';
       return '720p';
     }
+    if (conn?.downlink && conn.downlink >= 6) return '1080p';
+    if (conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') return '480p';
   }
-  return isMobileViewport ? '720p' : '1080p';
+  return '720p';
 };
 
 export const VideoPlayerModal: React.FC = () => {
@@ -99,10 +103,13 @@ export const VideoPlayerModal: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSavedTimeRef = useRef<number>(0);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const autoQualityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoUpgradeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stallDropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mainFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const serverRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasStreamStartedRef = useRef<boolean>(false);
+  const stallCountRef = useRef<number>(0);
+  const lastProgressTimeRef = useRef<number>(0);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | 'center' }>({
     time: 0,
     side: 'center',
@@ -116,22 +123,23 @@ export const VideoPlayerModal: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [forcedLandscape, setForcedLandscape] = useState<boolean>(false);
 
-  // Playback state — default to 720p on mobile and 1080p on WiFi + Auto-Quality enabled
+  // Playback state — default to 720p (NOT 1080p); "Auto" starts on 480p for 10s then upgrades when stable
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [hasStartedPlaying, setHasStartedPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
   const [bufferedEnd, setBufferedEnd] = useState<number>(0);
   const [bufferedAhead, setBufferedAhead] = useState<number>(0);
+  const [totalBytes, setTotalBytes] = useState<number | null>(null);
+  const [loadedBytes, setLoadedBytes] = useState<number>(0);
   const [volume, setVolume] = useState<number>(1);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [showVolumeSlider, setShowVolumeSlider] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [selectedQuality, setSelectedQuality] = useState<QualityOption>(() =>
-    getDefaultQuality(detectMobileViewport())
-  );
-  const [autoQualityEnabled, setAutoQualityEnabled] = useState<boolean>(true);
+  const [qualityMode, setQualityMode] = useState<QualityMode>('720p');
+  const [activeQuality, setActiveQuality] = useState<ActiveQuality>('720p');
+  const [autoStartedAt, setAutoStartedAt] = useState<number>(0);
   const [usingBackupLink, setUsingBackupLink] = useState<boolean>(false);
-  const [useProxyFallback, setUseProxyFallback] = useState<boolean>(false);
   const [autoRetryCount, setAutoRetryCount] = useState<number>(0);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
@@ -165,25 +173,30 @@ export const VideoPlayerModal: React.FC = () => {
     setActiveVJTrack(selectedVJTrack);
   }, [selectedVJTrack]);
 
-  // Reset per-item playback state when opening a new movie/episode (720p mobile, 1080p WiFi)
+  // Reset per-item playback state when opening a new movie/episode (default quality = 720p)
   useEffect(() => {
     if (!item) return;
     hasStreamStartedRef.current = false;
+    stallCountRef.current = 0;
+    lastProgressTimeRef.current = 0;
     setHasEnded(false);
+    setHasStartedPlaying(false);
     setAutoPlayCountdown(null);
     setPlaybackError('');
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
-    setSelectedQuality(getDefaultQuality(detectMobileViewport()));
-    setAutoQualityEnabled(true);
+    setQualityMode('720p');
+    setActiveQuality('720p');
+    setAutoStartedAt(0);
     setUsingBackupLink(false);
-    setUseProxyFallback(false);
     setAutoRetryCount(0);
     setReloadNonce(0);
     setCurrentTime(0);
     setDuration(0);
     setBufferedEnd(0);
     setBufferedAhead(0);
+    setTotalBytes(item.fileSizeMb && item.fileSizeMb > 0 ? item.fileSizeMb * 1024 * 1024 : null);
+    setLoadedBytes(0);
     setShowSettingsMenu(false);
     setControlsVisible(true);
     setForcedLandscape(false);
@@ -391,16 +404,18 @@ export const VideoPlayerModal: React.FC = () => {
     !isYouTube &&
     isHttpMixedContentUrl(videoUrl);
 
+  // Play HTTPS MP4 links DIRECTLY in <video> (NO Worker proxy for https:// links).
+  // Only http:// mixed-content links are routed via HTTPS proxy so browsers don't block them.
   const shouldRouteViaHttpsProxy =
     !checkingOfflineBlob &&
     !isPlayingLocalOffline &&
     !isStrictOfflinePlayback &&
     !googleDriveFileId &&
     !isYouTube &&
-    (isMixedContentHttp || useProxyFallback) &&
-    /^https?:\/\//i.test(videoUrl);
+    isMixedContentHttp &&
+    /^http:\/\//i.test(videoUrl);
 
-  // Keep effectiveVideoSrc independent of selectedQuality so Quality switches NEVER stop or reload playback!
+  // Keep effectiveVideoSrc independent of qualityMode/activeQuality so quality changes NEVER stop or reload playback!
   const effectiveVideoSrc = (() => {
     if (localOfflineUrl) return localOfflineUrl;
     if (isStrictOfflinePlayback) return '';
@@ -421,11 +436,69 @@ export const VideoPlayerModal: React.FC = () => {
     return videoUrl;
   })();
 
-  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${useProxyFallback ? 'px' : 'dir'}:${reloadNonce}`;
+  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${reloadNonce}`;
+
+  // Discover exact total file size (Content-Length) via lightweight HEAD request so we can show "Loading 15% - 3MB / 20MB"
+  useEffect(() => {
+    if (!item || isYouTube || isPlayingLocalOffline || checkingOfflineBlob || missingOfflineBlob || !effectiveVideoSrc) {
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+
+    const fetchTotalSize = async () => {
+      try {
+        if (shouldRouteViaHttpsProxy && videoUrl) {
+          const res = await fetch(buildHttpsVideoProxyUrl(videoUrl, { probe: true }), {
+            signal: controller.signal,
+            cache: 'no-store',
+          });
+          const data = await res.json().catch(() => null);
+          const len = data?.contentLength ? Number(data.contentLength) : NaN;
+          if (!cancelled && Number.isFinite(len) && len > 0) {
+            setTotalBytes(len);
+          }
+          return;
+        }
+
+        const res = await fetch(effectiveVideoSrc, {
+          method: 'HEAD',
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        const cl = res.headers.get('content-length');
+        const len = cl ? Number(cl) : NaN;
+        if (!cancelled && Number.isFinite(len) && len > 0) {
+          setTotalBytes(len);
+        }
+      } catch {
+        // Keep item.fileSizeMb fallback if origin hides HEAD/CORS
+      }
+    };
+
+    void fetchTotalSize();
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    item?.id,
+    effectiveVideoSrc,
+    isYouTube,
+    isPlayingLocalOffline,
+    checkingOfflineBlob,
+    missingOfflineBlob,
+    shouldRouteViaHttpsProxy,
+    videoUrl
+  ]);
 
   // Inspect upstream reason invisibly inside player (never exposes external links)
   const resolveInPlayerErrorReason = useCallback(
-    async (mediaErr?: MediaError | null): Promise<string> => {
+    async (_mediaErr?: MediaError | null): Promise<string> => {
       if (shouldRouteViaHttpsProxy && videoUrl) {
         try {
           const probeRes = await fetch(buildHttpsVideoProxyUrl(videoUrl, { probe: true }), {
@@ -450,10 +523,6 @@ export const VideoPlayerModal: React.FC = () => {
           return 'Server busy, trying again...';
         }
       }
-
-      if (mediaErr?.code === 2 || mediaErr?.code === 3 || mediaErr?.code === 4) {
-        return 'Server busy, trying again...';
-      }
       return 'Server busy, trying again...';
     },
     [googleDriveFileId, shouldRouteViaHttpsProxy, videoUrl]
@@ -464,8 +533,8 @@ export const VideoPlayerModal: React.FC = () => {
     (toastMessage = 'Trying backup...') => {
       if (!hasBackupLink) return;
       hasStreamStartedRef.current = false;
+      setHasStartedPlaying(false);
       setUsingBackupLink(true);
-      setUseProxyFallback(false);
       setPlaybackError('');
       setIsBuffering(true);
       setShowSlowNetworkPrompt(false);
@@ -505,7 +574,7 @@ export const VideoPlayerModal: React.FC = () => {
     scheduleHideControls();
   }, [scheduleHideControls]);
 
-  // 5-Second Main Link Timeout -> Automatically try Backup Link IN THE SAME PLAYER with "Trying backup..."
+  // 5-Second Main Link Timeout -> ONLY switch to backup if stream hasn't made any metadata/buffer progress
   useEffect(() => {
     if (mainFallbackTimerRef.current) {
       clearTimeout(mainFallbackTimerRef.current);
@@ -527,16 +596,9 @@ export const VideoPlayerModal: React.FC = () => {
 
     mainFallbackTimerRef.current = setTimeout(async () => {
       if (hasStreamStartedRef.current) return;
-
-      // If non-Drive direct https:// timed out before proxy fallback, try HTTPS proxy invisibly first
-      if (
-        !usingBackupLink &&
-        !isMixedContentHttp &&
-        !googleDriveFileId &&
-        !useProxyFallback &&
-        /^https:\/\//i.test(videoUrl)
-      ) {
-        setUseProxyFallback(true);
+      const vid = videoRef.current;
+      // If video already received metadata or started buffering bytes, do NOT interrupt fast startup!
+      if (vid && (vid.readyState >= 1 || vid.buffered.length > 0)) {
         return;
       }
 
@@ -565,7 +627,6 @@ export const VideoPlayerModal: React.FC = () => {
   }, [
     item?.id,
     usingBackupLink,
-    useProxyFallback,
     reloadNonce,
     hasBackupLink,
     isYouTube,
@@ -574,10 +635,8 @@ export const VideoPlayerModal: React.FC = () => {
     missingOfflineBlob,
     playbackError,
     hasEnded,
-    isMixedContentHttp,
     shouldRouteViaHttpsProxy,
     googleDriveFileId,
-    videoUrl,
     switchToBackupLink,
     resolveInPlayerErrorReason
   ]);
@@ -596,10 +655,10 @@ export const VideoPlayerModal: React.FC = () => {
         pendingResumeTimeRef.current = vid.currentTime;
       }
       hasStreamStartedRef.current = false;
+      setHasStartedPlaying(false);
       setAutoRetryCount((c) => c + 1);
       setPlaybackError('');
       setUsingBackupLink(false);
-      setUseProxyFallback(false);
       setIsBuffering(true);
       setShowSlowNetworkPrompt(false);
       setReloadNonce((n) => n + 1);
@@ -613,11 +672,67 @@ export const VideoPlayerModal: React.FC = () => {
     };
   }, [playbackError, autoRetryCount]);
 
-  // Slow-network Auto-Quality step-down (1080p -> 720p -> 480p) WITHOUT stopping playback or leaving player
+  // "Auto" Quality Mode: start on 480p for first 10 seconds, then upgrade to 720p/1080p once network is stable
   useEffect(() => {
-    if (autoQualityTimerRef.current) {
-      clearTimeout(autoQualityTimerRef.current);
-      autoQualityTimerRef.current = null;
+    if (autoUpgradeTimerRef.current) {
+      clearTimeout(autoUpgradeTimerRef.current);
+      autoUpgradeTimerRef.current = null;
+    }
+
+    if (
+      qualityMode !== 'auto' ||
+      !item ||
+      isYouTube ||
+      isPlayingLocalOffline ||
+      playbackError ||
+      hasEnded ||
+      activeQuality !== '480p'
+    ) {
+      return;
+    }
+
+    const elapsed = autoStartedAt > 0 ? Date.now() - autoStartedAt : 0;
+    const delay = Math.max(1500, AUTO_INITIAL_480P_MS - elapsed);
+
+    autoUpgradeTimerRef.current = setTimeout(() => {
+      if (qualityMode !== 'auto') return;
+      if (stallCountRef.current === 0 && !isBuffering && hasStreamStartedRef.current) {
+        const target = getStableAutoTargetQuality();
+        setActiveQuality(target);
+        if (target !== '480p') {
+          showToast(`Network stable — Auto upgraded to ${target}`);
+        }
+      } else {
+        // Retry stability check after another 4 seconds without interrupting playback
+        setAutoStartedAt(Date.now() - (AUTO_INITIAL_480P_MS - 4000));
+        stallCountRef.current = 0;
+      }
+    }, delay);
+
+    return () => {
+      if (autoUpgradeTimerRef.current) {
+        clearTimeout(autoUpgradeTimerRef.current);
+        autoUpgradeTimerRef.current = null;
+      }
+    };
+  }, [
+    qualityMode,
+    activeQuality,
+    autoStartedAt,
+    item?.id,
+    isYouTube,
+    isPlayingLocalOffline,
+    playbackError,
+    hasEnded,
+    isBuffering,
+    showToast
+  ]);
+
+  // If playback actually stalls mid-stream in 1080p/720p, step down smoothly inside same player
+  useEffect(() => {
+    if (stallDropTimerRef.current) {
+      clearTimeout(stallDropTimerRef.current);
+      stallDropTimerRef.current = null;
     }
 
     if (
@@ -628,26 +743,29 @@ export const VideoPlayerModal: React.FC = () => {
       missingOfflineBlob ||
       playbackError ||
       hasEnded ||
-      !isBuffering
+      !isBuffering ||
+      !hasStartedPlaying
     ) {
       setShowSlowNetworkPrompt(false);
       return;
     }
 
-    autoQualityTimerRef.current = setTimeout(() => {
-      if (autoQualityEnabled && selectedQuality !== '480p') {
-        const nextQuality: QualityOption = selectedQuality === '1080p' ? '720p' : '480p';
-        setSelectedQuality(nextQuality);
-        showToast(`Slow network — Auto-switched to ${nextQuality}`);
-      } else if (selectedQuality !== '480p') {
-        setShowSlowNetworkPrompt(true);
+    stallDropTimerRef.current = setTimeout(() => {
+      if (activeQuality !== '480p') {
+        if (qualityMode === 'auto') {
+          const nextQuality: ActiveQuality = activeQuality === '1080p' ? '720p' : '480p';
+          setActiveQuality(nextQuality);
+          showToast(`Slow network — Auto stepped down to ${nextQuality}`);
+        } else {
+          setShowSlowNetworkPrompt(true);
+        }
       }
-    }, AUTO_QUALITY_STALL_MS);
+    }, 3500);
 
     return () => {
-      if (autoQualityTimerRef.current) {
-        clearTimeout(autoQualityTimerRef.current);
-        autoQualityTimerRef.current = null;
+      if (stallDropTimerRef.current) {
+        clearTimeout(stallDropTimerRef.current);
+        stallDropTimerRef.current = null;
       }
     };
   }, [
@@ -659,8 +777,9 @@ export const VideoPlayerModal: React.FC = () => {
     playbackError,
     hasEnded,
     isBuffering,
-    autoQualityEnabled,
-    selectedQuality,
+    hasStartedPlaying,
+    qualityMode,
+    activeQuality,
     showToast
   ]);
 
@@ -928,12 +1047,21 @@ export const VideoPlayerModal: React.FC = () => {
     revealControlsTemporarily();
   };
 
-  const handleQualitySelect = (quality: QualityOption) => {
-    setSelectedQuality(quality);
+  const handleQualitySelect = (mode: QualityMode) => {
+    setQualityMode(mode);
     setShowSettingsMenu(false);
     setShowSlowNetworkPrompt(false);
-    // Keep stream running seamlessly without resetting or stopping <video>
-    showToast(`Quality set to ${quality}${quality === '480p' ? ' (Data Saver)' : quality === '720p' ? ' (Balanced HD)' : ' (Full HD)'}`);
+    if (mode === 'auto') {
+      stallCountRef.current = 0;
+      setActiveQuality('480p');
+      setAutoStartedAt(Date.now());
+      showToast('Auto Quality ON — Starting 480p for 10s, then upgrading');
+    } else {
+      setActiveQuality(mode);
+      showToast(
+        `Quality set to ${mode}${mode === '480p' ? ' (Data Saver)' : mode === '720p' ? ' (Balanced HD)' : ' (Full HD)'}`
+      );
+    }
     revealControlsTemporarily();
   };
 
@@ -943,9 +1071,9 @@ export const VideoPlayerModal: React.FC = () => {
       pendingResumeTimeRef.current = vid.currentTime;
     }
     hasStreamStartedRef.current = false;
+    setHasStartedPlaying(false);
     setPlaybackError('');
     setUsingBackupLink(false);
-    setUseProxyFallback(false);
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
     setReloadNonce((n) => n + 1);
@@ -960,8 +1088,8 @@ export const VideoPlayerModal: React.FC = () => {
       switchToBackupLink('Trying backup...');
     } else if (hasBackupLink) {
       hasStreamStartedRef.current = false;
+      setHasStartedPlaying(false);
       setPlaybackError('');
-      setUseProxyFallback(false);
       setIsBuffering(true);
       setReloadNonce((n) => n + 1);
       showToast('Trying backup...');
@@ -1082,16 +1210,53 @@ export const VideoPlayerModal: React.FC = () => {
     try {
       const cur = vid.currentTime || 0;
       let activeEnd = vid.buffered.end(vid.buffered.length - 1);
+      let totalBufferedSec = 0;
       for (let i = 0; i < vid.buffered.length; i++) {
         const start = vid.buffered.start(i);
         const end = vid.buffered.end(i);
+        totalBufferedSec += Math.max(0, end - start);
         if (cur >= start - 0.5 && cur <= end + 0.5) {
           activeEnd = end;
-          break;
         }
       }
+      const ahead = Math.max(0, activeEnd - cur);
       setBufferedEnd(activeEnd);
-      setBufferedAhead(Math.max(0, activeEnd - cur));
+      setBufferedAhead(ahead);
+
+      // Compute real loaded bytes for "Loading 15% - 3MB / 20MB"
+      let measuredTransferBytes = 0;
+      try {
+        if (typeof performance !== 'undefined' && effectiveVideoSrc) {
+          const entries = performance.getEntriesByName(effectiveVideoSrc) as PerformanceResourceTiming[];
+          const latest = entries[entries.length - 1];
+          if (latest) {
+            measuredTransferBytes = Math.max(
+              latest.transferSize || 0,
+              latest.encodedBodySize || 0
+            );
+          }
+        }
+      } catch {
+        // ignore timing lookup failure
+      }
+
+      const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration;
+      if (totalBytes && totalBytes > 0 && dur > 0) {
+        const bufferedFraction = Math.min(1, totalBufferedSec / dur);
+        const estBytes = Math.round(totalBytes * bufferedFraction);
+        setLoadedBytes(Math.min(totalBytes, Math.max(estBytes, measuredTransferBytes)));
+      } else if (measuredTransferBytes > 0) {
+        setLoadedBytes(totalBytes ? Math.min(totalBytes, measuredTransferBytes) : measuredTransferBytes);
+      }
+
+      // Start playing immediately once 2s buffer is ready! Keep buffering rest in background
+      if (ahead >= INITIAL_BUFFER_SECONDS && !hasStartedPlaying && !playbackError && !hasEnded) {
+        hasStreamStartedRef.current = true;
+        setIsBuffering(false);
+        if (vid.paused) {
+          vid.play().catch(() => {});
+        }
+      }
     } catch {
       // ignore buffered range error
     }
@@ -1102,6 +1267,15 @@ export const VideoPlayerModal: React.FC = () => {
     if (!vid) return;
     const cur = vid.currentTime;
     setCurrentTime(cur);
+    if (cur > lastProgressTimeRef.current + 0.05) {
+      lastProgressTimeRef.current = cur;
+      if (isBuffering) {
+        setIsBuffering(false);
+      }
+      if (!hasStartedPlaying) {
+        setHasStartedPlaying(true);
+      }
+    }
     if (Number.isFinite(vid.duration) && vid.duration > 0) {
       setDuration(vid.duration);
     }
@@ -1129,10 +1303,32 @@ export const VideoPlayerModal: React.FC = () => {
     vid.playbackRate = playbackRate;
     vid.volume = isMuted ? 0 : volume;
     vid.muted = isMuted;
+    syncBufferedState(vid);
   };
 
   const playedPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const bufferedPercent = duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0;
+
+  const fallbackBootPercent =
+    bufferedAhead >= INITIAL_BUFFER_SECONDS
+      ? 100
+      : Math.max(
+          duration > 0 ? 12 : 5,
+          Math.min(99, Math.round((bufferedAhead / INITIAL_BUFFER_SECONDS) * 100))
+        );
+  const loadingPercent =
+    totalBytes && totalBytes > 0 && loadedBytes > 0
+      ? Math.min(100, Math.max(1, Math.round((loadedBytes / totalBytes) * 100)))
+      : fallbackBootPercent;
+  const displayedLoadedBytes =
+    totalBytes && totalBytes > 0
+      ? Math.max(loadedBytes, Math.round((totalBytes * loadingPercent) / 100))
+      : loadedBytes;
+  const loadingProgressText =
+    totalBytes && totalBytes > 0
+      ? `Loading ${loadingPercent}% - ${formatCompactMB(displayedLoadedBytes)} / ${formatCompactMB(totalBytes)}`
+      : `Loading ${loadingPercent}%`;
+  const qualityBadgeLabel = qualityMode === 'auto' ? `Auto (${activeQuality})` : activeQuality;
 
   const isLandscapeSmallPhone = isMobileViewport && viewport.width > viewport.height && viewport.height < 520;
   const showBelowPlayerPanel = !isFullscreen && !forcedLandscape && !isLandscapeSmallPhone;
@@ -1171,23 +1367,7 @@ export const VideoPlayerModal: React.FC = () => {
         <span className="text-xs font-extrabold text-white tracking-wide uppercase">
           MovieKart Settings
         </span>
-        <span className="text-[10px] font-bold text-[#E50914]">{selectedQuality}</span>
-      </div>
-
-      <div className="flex items-center justify-between px-2 py-1.5 mb-2.5 rounded-lg bg-white/5 border border-white/10">
-        <span className="text-[11px] font-bold text-gray-200">Auto-Quality</span>
-        <button
-          type="button"
-          onClick={() => {
-            setAutoQualityEnabled((prev) => !prev);
-            revealControlsTemporarily();
-          }}
-          className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
-            autoQualityEnabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/10 text-gray-400'
-          }`}
-        >
-          {autoQualityEnabled ? 'ON' : 'OFF'}
-        </button>
+        <span className="text-[10px] font-bold text-[#E50914]">{qualityBadgeLabel}</span>
       </div>
 
       <p className="text-[10px] uppercase tracking-wider text-gray-400 font-bold mb-1.5 px-1">
@@ -1195,7 +1375,7 @@ export const VideoPlayerModal: React.FC = () => {
       </p>
       <div className="space-y-1 mb-3">
         {QUALITY_OPTIONS.map((opt) => {
-          const active = selectedQuality === opt.value;
+          const active = qualityMode === opt.value;
           return (
             <button
               key={opt.value}
@@ -1318,7 +1498,7 @@ export const VideoPlayerModal: React.FC = () => {
           </>
         ) : (
           <>
-            {/* Native HTML5 <video> — preload="auto" targeting 30s buffer, auto-fallback & smooth quality switch */}
+            {/* Native HTML5 <video> — preload="metadata" for fast <2s startup, direct HTTPS MP4 (no Worker proxy) */}
             <video
               key={streamInstanceKey}
               ref={videoRef}
@@ -1326,32 +1506,44 @@ export const VideoPlayerModal: React.FC = () => {
               poster={item.backdropUrl || item.posterUrl}
               autoPlay
               playsInline
-              preload="auto"
+              preload="metadata"
               controls={false}
               controlsList="nodownload"
               onLoadStart={() => {
                 hasStreamStartedRef.current = false;
+                setHasStartedPlaying(false);
                 setIsBuffering(true);
                 setPlaybackError('');
               }}
               onLoadedData={() => {
                 hasStreamStartedRef.current = true;
-                if (videoRef.current) syncBufferedState(videoRef.current);
+                const vid = videoRef.current;
+                if (vid) {
+                  syncBufferedState(vid);
+                  if (vid.paused) {
+                    vid.play().catch(() => {});
+                  }
+                }
               }}
               onProgress={() => {
-                if (videoRef.current) {
-                  syncBufferedState(videoRef.current);
-                  if (videoRef.current.readyState >= 3) {
+                const vid = videoRef.current;
+                if (vid) {
+                  syncBufferedState(vid);
+                  if (vid.readyState >= 2) {
                     hasStreamStartedRef.current = true;
                   }
                 }
               }}
               onWaiting={() => {
+                // Show "Buffering..." only when playback actually stops waiting for frames
+                stallCountRef.current += 1;
                 setIsBuffering(true);
               }}
               onStalled={() => {
-                // Keep playback resilient on slow networks — show Buffering... Please wait, NEVER Stream Interrupted
-                if (videoRef.current && videoRef.current.readyState < 3) {
+                const vid = videoRef.current;
+                // Do NOT flash "Buffering..." while video is actively playing; only if playback actually stopped
+                if (vid && vid.readyState < 2 && (vid.paused || bufferedAhead < 0.25)) {
+                  stallCountRef.current += 1;
                   setIsBuffering(true);
                 }
               }}
@@ -1359,10 +1551,17 @@ export const VideoPlayerModal: React.FC = () => {
                 hasStreamStartedRef.current = true;
                 setIsBuffering(false);
                 setShowSlowNetworkPrompt(false);
-                if (videoRef.current) syncBufferedState(videoRef.current);
+                const vid = videoRef.current;
+                if (vid) {
+                  syncBufferedState(vid);
+                  if (vid.paused) {
+                    vid.play().catch(() => {});
+                  }
+                }
               }}
               onPlaying={() => {
                 hasStreamStartedRef.current = true;
+                setHasStartedPlaying(true);
                 setIsPlaying(true);
                 setIsBuffering(false);
                 setShowSlowNetworkPrompt(false);
@@ -1384,17 +1583,6 @@ export const VideoPlayerModal: React.FC = () => {
               }}
               onError={async () => {
                 const mediaErr = videoRef.current?.error || null;
-                // First, if a non-Drive https:// stream failed directly, retry invisibly via our HTTPS proxy inside player
-                if (
-                  !isMixedContentHttp &&
-                  !googleDriveFileId &&
-                  !useProxyFallback &&
-                  /^https:\/\//i.test(videoUrl)
-                ) {
-                  setUseProxyFallback(true);
-                  setIsBuffering(true);
-                  return;
-                }
                 if (!usingBackupLink && hasBackupLink) {
                   switchToBackupLink('Trying backup...');
                   return;
@@ -1429,24 +1617,33 @@ export const VideoPlayerModal: React.FC = () => {
               </div>
             )}
 
-            {/* Real Center Buffering Spinner + "Buffering... Please wait" / "Trying backup..." + 30s buffer */}
+            {/* Loading / Buffering Overlay — ONLY shown before start OR if playback actually stops */}
             {isBuffering && !playbackError && !hasEnded && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/45 pointer-events-auto px-4 text-center"
+                className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/50 pointer-events-auto px-4 text-center"
               >
-                <div className="flex flex-col items-center gap-2.5 max-w-xs">
-                  <div className="w-12 h-12 rounded-full bg-black/65 border border-white/15 flex items-center justify-center backdrop-blur-md">
+                <div className="flex flex-col items-center gap-2.5 max-w-xs w-full">
+                  <div className="w-12 h-12 rounded-full bg-black/70 border border-white/15 flex items-center justify-center backdrop-blur-md">
                     <Loader2 className="w-7 h-7 text-[#E50914] animate-spin" />
                   </div>
-                  <span className="text-sm font-bold text-white tracking-wide drop-shadow">
-                    {usingBackupLink ? 'Trying backup...' : 'Buffering... Please wait'}
+                  <span className="text-sm font-extrabold text-white tracking-wide drop-shadow tabular-nums">
+                    {usingBackupLink
+                      ? 'Trying backup...'
+                      : hasStartedPlaying
+                        ? 'Buffering...'
+                        : loadingProgressText}
                   </span>
+                  <div className="w-48 h-1.5 bg-white/15 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#E50914] transition-all duration-200"
+                      style={{ width: `${loadingPercent}%` }}
+                    />
+                  </div>
                   <span className="text-[11px] font-semibold text-gray-300 tabular-nums">
-                    {selectedQuality}
-                    {autoQualityEnabled ? ' (Auto)' : ''} · Buffer {Math.min(TARGET_BUFFER_SECONDS, Math.round(bufferedAhead))}s / {TARGET_BUFFER_SECONDS}s
+                    {qualityBadgeLabel} · {Math.min(INITIAL_BUFFER_SECONDS, bufferedAhead).toFixed(1)}s / {INITIAL_BUFFER_SECONDS}s start buffer
                   </span>
-                  {showSlowNetworkPrompt && selectedQuality !== '480p' && (
+                  {showSlowNetworkPrompt && activeQuality !== '480p' && (
                     <button
                       type="button"
                       onClick={() => handleQualitySelect('480p')}
@@ -1753,15 +1950,16 @@ export const VideoPlayerModal: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Right: Direct 480p / 720p / 1080p Quality Selector + Settings + Download + Fullscreen */}
+                  {/* Right: Direct Auto / 480p / 720p / 1080p Quality Selector + Settings + Download + Fullscreen */}
                   <div className="flex items-center gap-1.5 sm:gap-2">
                     <div
                       role="group"
                       aria-label="Video Quality"
                       className="flex items-center bg-white/10 rounded-lg p-0.5 border border-white/15"
                     >
-                      {(['480p', '720p', '1080p'] as QualityOption[]).map((q) => {
-                        const active = selectedQuality === q;
+                      {(['auto', '480p', '720p', '1080p'] as QualityMode[]).map((q) => {
+                        const active = qualityMode === q;
+                        const label = q === 'auto' ? (active ? `Auto·${activeQuality}` : 'Auto') : q;
                         return (
                           <button
                             key={q}
@@ -1773,7 +1971,7 @@ export const VideoPlayerModal: React.FC = () => {
                                 : 'text-gray-200 hover:bg-white/10'
                             }`}
                           >
-                            {q}
+                            {label}
                           </button>
                         );
                       })}
@@ -2292,7 +2490,7 @@ export const VideoPlayerModal: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
                     {item.year && <span>{item.year}</span>}
                     <span>·</span>
-                    <span className="text-white font-semibold">{selectedQuality}</span>
+                    <span className="text-white font-semibold">{qualityBadgeLabel}</span>
                     {activeVJTrack && (
                       <>
                         <span>·</span>
@@ -2314,7 +2512,7 @@ export const VideoPlayerModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Quick Controls Bar (Portrait Phone) + Direct 480p / 720p / 1080p Selector + Backup */}
+              {/* Quick Controls Bar (Portrait Phone) + Direct Auto / 480p / 720p / 1080p Selector + Backup */}
               {!isYouTube && (
                 <>
                   {isPortraitPhone && (
@@ -2361,7 +2559,7 @@ export const VideoPlayerModal: React.FC = () => {
                         className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
                       >
                         <Settings className="w-4 h-4" />
-                        <span>{selectedQuality}</span>
+                        <span>{activeQuality}</span>
                       </button>
                       <button
                         type="button"
@@ -2374,14 +2572,15 @@ export const VideoPlayerModal: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Direct 480p / 720p / 1080p Selector + Try Backup (In-Player Only) */}
+                  {/* Direct Auto / 480p / 720p / 1080p Selector + Try Backup (In-Player Only) */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#111119] border border-white/10 p-2.5">
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 flex-wrap">
                       <span className="text-[10px] font-bold text-gray-400 uppercase mr-1">
                         Quality:
                       </span>
-                      {(['480p', '720p', '1080p'] as QualityOption[]).map((q) => {
-                        const active = selectedQuality === q;
+                      {(['auto', '480p', '720p', '1080p'] as QualityMode[]).map((q) => {
+                        const active = qualityMode === q;
+                        const label = q === 'auto' ? (active ? `Auto (${activeQuality})` : 'Auto') : q;
                         return (
                           <button
                             key={q}
@@ -2393,7 +2592,7 @@ export const VideoPlayerModal: React.FC = () => {
                                 : 'bg-white/10 text-gray-300 hover:bg-white/15'
                             }`}
                           >
-                            {q}
+                            {label}
                           </button>
                         );
                       })}

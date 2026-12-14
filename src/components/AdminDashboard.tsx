@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { uploadFileToStorage } from '../lib/firebase';
+import {
+  checkLocalVideoFileFastStart,
+  checkRemoteMp4FastStart,
+  Mp4FastStartResult,
+} from '../lib/mp4FastStart';
 import {
   ShieldCheck,
   Film,
@@ -63,6 +68,47 @@ import { AdminInsightsView } from './AdminInsightsView';
 interface AdminDashboardProps {
   portalMode?: 'admin' | 'poster';
 }
+
+const FastStartStatusBadge: React.FC<{ result: Mp4FastStartResult | null }> = ({ result }) => {
+  if (!result) return null;
+
+  if (result.status === 'checking') {
+    return (
+      <div className="mt-1.5 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-gray-300">
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-gray-400 shrink-0" />
+        <span>Checking MP4 FastStart (moov atom)...</span>
+      </div>
+    );
+  }
+
+  if (result.status === 'slow_moov_end') {
+    return (
+      <div className="mt-1.5 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 space-y-1">
+        <div className="flex items-start gap-2 text-[11px] font-bold">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>{result.warning || 'This MP4 will load slow - re-export with FastStart / Web Optimized'}</span>
+        </div>
+        <p className="text-[10px] text-amber-200/80 pl-6">
+          Tip: Enable &quot;Web Optimized / FastStart&quot; in HandBrake or run{' '}
+          <code className="px-1 py-0.5 rounded bg-black/40 text-amber-100">
+            ffmpeg -i input.mp4 -movflags +faststart -c copy output.mp4
+          </code>
+        </p>
+      </div>
+    );
+  }
+
+  if (result.status === 'faststart') {
+    return (
+      <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold">
+        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+        <span>FastStart / Web Optimized OK (moov at start)</span>
+      </div>
+    );
+  }
+
+  return null;
+};
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'admin' }) => {
   const {
@@ -187,6 +233,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const [tvVideoProgress, setTvVideoProgress] = useState(0);
   const [savingTVShow, setSavingTVShow] = useState(false);
 
+  // MP4 FastStart (moov atom position) check states
+  const [movieFastStart, setMovieFastStart] = useState<{ url: string; result: Mp4FastStartResult } | null>(null);
+  const [tvFastStart, setTvFastStart] = useState<{ url: string; result: Mp4FastStartResult } | null>(null);
+  const [musicFastStart, setMusicFastStart] = useState<{ url: string; result: Mp4FastStartResult } | null>(null);
+  const [premiereFastStart, setPremiereFastStart] = useState<{ url: string; result: Mp4FastStartResult } | null>(null);
+
   const emptyMusicForm = {
     title: '',
     artist: '',
@@ -286,6 +338,124 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   });
 
   const [premiereForm, setPremiereForm] = useState(createEmptyPremiereForm);
+
+  // Debounced remote MP4 FastStart checks when pasting URLs in Admin Panel
+  useEffect(() => {
+    if (!isAddMovieModalOpen || addContentType !== 'movie' || videoUploading) return;
+    const url = movieForm.videoUrl.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      setMovieFastStart(null);
+      return;
+    }
+    let cancelled = false;
+    setMovieFastStart((prev) =>
+      prev && prev.url === '__local__' && prev.result.isMp4
+        ? prev
+        : { url, result: { status: 'checking', isMp4: true, isFastStart: true, moovPosition: 'unknown' } }
+    );
+    const timer = setTimeout(async () => {
+      const res = await checkRemoteMp4FastStart(url);
+      if (cancelled) return;
+      setMovieFastStart((prev) => {
+        if (prev && prev.url === '__local__' && prev.result.isMp4 && res.status === 'unknown') {
+          return prev;
+        }
+        return { url, result: res };
+      });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [movieForm.videoUrl, isAddMovieModalOpen, addContentType, videoUploading]);
+
+  useEffect(() => {
+    const isTvModalActive = isAddTVShowModalOpen || (isAddMovieModalOpen && addContentType === 'tv');
+    if (!isTvModalActive || tvVideoUploading) return;
+    const url = tvShowForm.videoUrl.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      setTvFastStart(null);
+      return;
+    }
+    let cancelled = false;
+    setTvFastStart((prev) =>
+      prev && prev.url === '__local__' && prev.result.isMp4
+        ? prev
+        : { url, result: { status: 'checking', isMp4: true, isFastStart: true, moovPosition: 'unknown' } }
+    );
+    const timer = setTimeout(async () => {
+      const res = await checkRemoteMp4FastStart(url);
+      if (cancelled) return;
+      setTvFastStart((prev) => {
+        if (prev && prev.url === '__local__' && prev.result.isMp4 && res.status === 'unknown') {
+          return prev;
+        }
+        return { url, result: res };
+      });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [tvShowForm.videoUrl, isAddTVShowModalOpen, isAddMovieModalOpen, addContentType, tvVideoUploading]);
+
+  useEffect(() => {
+    if (!isAddMovieModalOpen || addContentType !== 'music' || musicVideoUploading) return;
+    const url = musicForm.videoUrl.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      setMusicFastStart(null);
+      return;
+    }
+    let cancelled = false;
+    setMusicFastStart((prev) =>
+      prev && prev.url === '__local__' && prev.result.isMp4
+        ? prev
+        : { url, result: { status: 'checking', isMp4: true, isFastStart: true, moovPosition: 'unknown' } }
+    );
+    const timer = setTimeout(async () => {
+      const res = await checkRemoteMp4FastStart(url);
+      if (cancelled) return;
+      setMusicFastStart((prev) => {
+        if (prev && prev.url === '__local__' && prev.result.isMp4 && res.status === 'unknown') {
+          return prev;
+        }
+        return { url, result: res };
+      });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [musicForm.videoUrl, isAddMovieModalOpen, addContentType, musicVideoUploading]);
+
+  useEffect(() => {
+    if (!isPremiereModalOpen || premiereVideoUploading) return;
+    const url = premiereForm.videoUrl.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      setPremiereFastStart(null);
+      return;
+    }
+    let cancelled = false;
+    setPremiereFastStart((prev) =>
+      prev && prev.url === '__local__' && prev.result.isMp4
+        ? prev
+        : { url, result: { status: 'checking', isMp4: true, isFastStart: true, moovPosition: 'unknown' } }
+    );
+    const timer = setTimeout(async () => {
+      const res = await checkRemoteMp4FastStart(url);
+      if (cancelled) return;
+      setPremiereFastStart((prev) => {
+        if (prev && prev.url === '__local__' && prev.result.isMp4 && res.status === 'unknown') {
+          return prev;
+        }
+        return { url, result: res };
+      });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [premiereForm.videoUrl, isPremiereModalOpen, premiereVideoUploading]);
 
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -536,6 +706,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handleVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
+      setMovieFastStart({ url: '__local__', result: fastStartRes });
+      if (fastStartRes.status === 'slow_moov_end') {
+        showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      }
+    });
     setVideoUploading(true);
     setVideoUploadProgress(0);
     setVideoUploadStatusText('Starting upload...');
@@ -580,6 +756,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handleTVVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
+      setTvFastStart({ url: '__local__', result: fastStartRes });
+      if (fastStartRes.status === 'slow_moov_end') {
+        showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      }
+    });
     setTvVideoUploading(true);
     setTvVideoProgress(0);
     try {
@@ -692,6 +874,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handlePremiereVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
+      setPremiereFastStart({ url: '__local__', result: fastStartRes });
+      if (fastStartRes.status === 'slow_moov_end') {
+        showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      }
+    });
     setPremiereVideoUploading(true);
     setPremiereVideoProgress(0);
     try {
@@ -789,6 +977,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handleMusicVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
+      setMusicFastStart({ url: '__local__', result: fastStartRes });
+      if (fastStartRes.status === 'slow_moov_end') {
+        showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      }
+    });
     setMusicVideoUploading(true);
     setMusicVideoProgress(0);
     try {
@@ -3161,10 +3355,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       type="url"
                       required
                       value={musicForm.videoUrl}
-                      onChange={(e) => setMusicForm({ ...musicForm, videoUrl: e.target.value })}
+                      onChange={(e) => {
+                        if (musicFastStart?.url === '__local__') setMusicFastStart(null);
+                        setMusicForm({ ...musicForm, videoUrl: e.target.value });
+                      }}
                       placeholder="https://drive.google.com/file/d/... or direct .mp4 link"
                       className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                     />
+                    <FastStartStatusBadge result={musicFastStart?.result ?? null} />
                     <div className="pt-1">
                       <label className="block text-gray-300 font-semibold mb-1">
                         Backup Link <span className="text-gray-400 font-normal">(Legacy link — auto-used if main link fails)</span>
@@ -3288,10 +3486,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     type="url"
                     required
                     value={tvShowForm.videoUrl}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, videoUrl: e.target.value })}
+                    onChange={(e) => {
+                      if (tvFastStart?.url === '__local__') setTvFastStart(null);
+                      setTvShowForm({ ...tvShowForm, videoUrl: e.target.value });
+                    }}
                     placeholder="https://drive.google.com/file/d/... or direct .mp4"
                     className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
+                  <FastStartStatusBadge result={tvFastStart?.result ?? null} />
                   <label className="text-gray-300 font-semibold block pt-1">
                     Backup Link <span className="text-gray-400 font-normal">(Legacy link)</span>
                   </label>
@@ -3515,10 +3717,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     type="url"
                     required
                     value={movieForm.videoUrl}
-                    onChange={(e) => setMovieForm({ ...movieForm, videoUrl: e.target.value })}
+                    onChange={(e) => {
+                      if (movieFastStart?.url === '__local__') setMovieFastStart(null);
+                      setMovieForm({ ...movieForm, videoUrl: e.target.value });
+                    }}
                     placeholder="https://firebasestorage.googleapis.com/..."
                     className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
+                  <FastStartStatusBadge result={movieFastStart?.result ?? null} />
                 </div>
               </div>
 
@@ -3778,10 +3984,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   type="url"
                   required
                   value={tvShowForm.videoUrl}
-                  onChange={(e) => setTvShowForm({ ...tvShowForm, videoUrl: e.target.value })}
+                  onChange={(e) => {
+                    if (tvFastStart?.url === '__local__') setTvFastStart(null);
+                    setTvShowForm({ ...tvShowForm, videoUrl: e.target.value });
+                  }}
                   placeholder="https://firebasestorage.googleapis.com/..."
                   className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                 />
+                <FastStartStatusBadge result={tvFastStart?.result ?? null} />
               </div>
 
               <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
@@ -4379,7 +4589,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   <input
                     type="url"
                     value={premiereForm.videoUrl}
-                    onChange={(e) => setPremiereForm({ ...premiereForm, videoUrl: e.target.value })}
+                    onChange={(e) => {
+                      if (premiereFastStart?.url === '__local__') setPremiereFastStart(null);
+                      setPremiereForm({ ...premiereForm, videoUrl: e.target.value });
+                    }}
                     placeholder="https://... direct video, Google Drive, or YouTube link"
                     className="flex-1 bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
                   />
@@ -4396,6 +4609,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     />
                   </label>
                 </div>
+                <FastStartStatusBadge result={premiereFastStart?.result ?? null} />
               </div>
 
               <div>

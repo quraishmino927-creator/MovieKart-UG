@@ -191,6 +191,171 @@ function inferVideoContentType(rawType: string, targetUrl: string): string {
   return 'video/mp4';
 }
 
+function parseContentRangeTotal(contentRange: string | null): number | null {
+  if (!contentRange) return null;
+  const match = contentRange.match(/\/(\d+)\s*$/);
+  if (match?.[1]) {
+    const parsed = Number(match[1]);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function inspectMp4FastStartBytes(bytes: Uint8Array): {
+  isMp4: boolean;
+  isFastStart: boolean;
+  moovPosition: 'start' | 'end' | 'unknown';
+  moovOffset: number | null;
+  mdatOffset: number | null;
+} {
+  let offset = 0;
+  let sawFtyp = false;
+  const knownTopAtoms = new Set([
+    'ftyp',
+    'moov',
+    'mdat',
+    'free',
+    'skip',
+    'wide',
+    'pdin',
+    'uuid',
+    'meta',
+    'styp',
+    'sidx',
+    'moof',
+  ]);
+
+  while (offset + 8 <= bytes.length) {
+    const size32 =
+      ((bytes[offset] << 24) |
+        (bytes[offset + 1] << 16) |
+        (bytes[offset + 2] << 8) |
+        bytes[offset + 3]) >>>
+      0;
+    const type = String.fromCharCode(
+      bytes[offset + 4],
+      bytes[offset + 5],
+      bytes[offset + 6],
+      bytes[offset + 7]
+    );
+
+    if (offset === 0 && !knownTopAtoms.has(type)) {
+      return {
+        isMp4: false,
+        isFastStart: true,
+        moovPosition: 'unknown',
+        moovOffset: null,
+        mdatOffset: null,
+      };
+    }
+
+    if (type === 'ftyp') {
+      sawFtyp = true;
+    }
+
+    let boxSize = size32;
+    if (size32 === 1) {
+      if (offset + 16 > bytes.length) break;
+      const hi =
+        ((bytes[offset + 8] << 24) |
+          (bytes[offset + 9] << 16) |
+          (bytes[offset + 10] << 8) |
+          bytes[offset + 11]) >>>
+        0;
+      const lo =
+        ((bytes[offset + 12] << 24) |
+          (bytes[offset + 13] << 16) |
+          (bytes[offset + 14] << 8) |
+          bytes[offset + 15]) >>>
+        0;
+      boxSize = hi * 4294967296 + lo;
+    } else if (size32 === 0) {
+      if (type === 'mdat') {
+        return {
+          isMp4: true,
+          isFastStart: false,
+          moovPosition: 'end',
+          moovOffset: null,
+          mdatOffset: offset,
+        };
+      }
+      if (type === 'moov') {
+        return {
+          isMp4: true,
+          isFastStart: true,
+          moovPosition: 'start',
+          moovOffset: offset,
+          mdatOffset: null,
+        };
+      }
+      break;
+    }
+
+    if (type === 'moov') {
+      return {
+        isMp4: true,
+        isFastStart: true,
+        moovPosition: 'start',
+        moovOffset: offset,
+        mdatOffset: null,
+      };
+    }
+
+    if (type === 'mdat') {
+      return {
+        isMp4: true,
+        isFastStart: false,
+        moovPosition: 'end',
+        moovOffset: null,
+        mdatOffset: offset,
+      };
+    }
+
+    if (!Number.isFinite(boxSize) || boxSize < 8) break;
+    offset += boxSize;
+  }
+
+  return {
+    isMp4: sawFtyp,
+    isFastStart: true,
+    moovPosition: 'unknown',
+    moovOffset: null,
+    mdatOffset: null,
+  };
+}
+
+async function readHeadBytes(body: ReadableStream<Uint8Array> | null, maxBytes = 65536): Promise<Uint8Array> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(slice);
+      total += slice.byteLength;
+      if (total >= maxBytes) break;
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
+    }
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, pos);
+    pos += chunk.byteLength;
+  }
+  return merged;
+}
+
 export default async function handler(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
@@ -203,6 +368,7 @@ export default async function handler(req: Request): Promise<Response> {
   const reqUrl = new URL(req.url);
   const targetParam = (reqUrl.searchParams.get('url') || '').trim();
   const isProbe = reqUrl.searchParams.get('probe') === '1';
+  const isFastStartCheck = reqUrl.searchParams.get('faststart') === '1';
 
   if (!targetParam) {
     return jsonResponse(req, 400, { ok: false, error: 'Missing url parameter' });
@@ -226,6 +392,8 @@ export default async function handler(req: Request): Promise<Response> {
   const rangeHeader = req.headers.get('range');
   if (rangeHeader) {
     upstreamHeaders.Range = rangeHeader;
+  } else if (isFastStartCheck) {
+    upstreamHeaders.Range = 'bytes=0-65535';
   } else if (isProbe) {
     upstreamHeaders.Range = 'bytes=0-1023';
   }
@@ -241,12 +409,12 @@ export default async function handler(req: Request): Promise<Response> {
   try {
     let upstream = await fetchWithSafeRedirects(
       validatedInitial.toString(),
-      req.method === 'HEAD' ? 'HEAD' : 'GET',
+      req.method === 'HEAD' && !isFastStartCheck ? 'HEAD' : 'GET',
       upstreamHeaders,
       abortController.signal
     );
 
-    if (isProbe && (upstream.status === 416 || upstream.status === 501) && upstreamHeaders.Range) {
+    if ((isProbe || isFastStartCheck) && (upstream.status === 416 || upstream.status === 501) && upstreamHeaders.Range) {
       try {
         await upstream.body?.cancel();
       } catch {
@@ -292,6 +460,25 @@ export default async function handler(req: Request): Promise<Response> {
       });
     }
 
+    const totalFromRange = parseContentRangeTotal(upstream.headers.get('content-range'));
+    const rawContentLength = upstream.headers.get('content-length');
+    const parsedLength = rawContentLength && /^\d+$/.test(rawContentLength) ? Number(rawContentLength) : null;
+    const resolvedTotalBytes = totalFromRange || (upstream.status === 200 ? parsedLength : null);
+
+    if (isFastStartCheck) {
+      const headBytes = await readHeadBytes(upstream.body, 65536);
+      const result = inspectMp4FastStartBytes(headBytes);
+      return jsonResponse(req, 200, {
+        ok: true,
+        ...result,
+        totalBytes: resolvedTotalBytes,
+        warning:
+          result.isMp4 && !result.isFastStart
+            ? 'This MP4 will load slow - re-export with FastStart / Web Optimized'
+            : null,
+      });
+    }
+
     if (isProbe) {
       try {
         await upstream.body?.cancel();
@@ -302,7 +489,7 @@ export default async function handler(req: Request): Promise<Response> {
         ok: true,
         status: upstream.status,
         contentType: inferVideoContentType(contentType, validatedInitial.toString()),
-        contentLength: upstream.headers.get('content-length') || null,
+        contentLength: resolvedTotalBytes ? String(resolvedTotalBytes) : rawContentLength || null,
       });
     }
 
