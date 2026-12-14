@@ -5,6 +5,12 @@ import {
   checkLocalVideoFileFastStart,
   checkRemoteMp4FastStart,
   Mp4FastStartResult,
+  isFirebaseStorageUrl,
+  checkFirebaseStorageCors,
+  FirebaseCorsCheckResult,
+  FIREBASE_CORS_JSON_SNIPPET,
+  FIREBASE_CORS_GCLOUD_COMMAND,
+  CLOUDFLARE_WORKERS_DOMAIN,
 } from '../lib/mp4FastStart';
 import {
   ShieldCheck,
@@ -109,6 +115,179 @@ const FastStartStatusBadge: React.FC<{ result: Mp4FastStartResult | null }> = ({
 
   return null;
 };
+
+const FirebaseCorsStatusBadge: React.FC<{ urls: string[] }> = ({ urls }) => {
+  const targetUrl = urls.map((u) => (u || '').trim()).find((u) => isFirebaseStorageUrl(u)) || '';
+  const [corsState, setCorsState] = useState<FirebaseCorsCheckResult | null>(null);
+  const [recheckNonce, setRecheckNonce] = useState(0);
+  const [copiedCmd, setCopiedCmd] = useState<'json' | 'cmd' | null>(null);
+
+  useEffect(() => {
+    if (!targetUrl) {
+      setCorsState(null);
+      return;
+    }
+    let cancelled = false;
+    setCorsState({
+      isFirebaseUrl: true,
+      status: 'checking',
+      origin: typeof window !== 'undefined' ? window.location.origin : '',
+    });
+    const timer = setTimeout(async () => {
+      const res = await checkFirebaseStorageCors(targetUrl);
+      if (!cancelled) setCorsState(res);
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [targetUrl, recheckNonce]);
+
+  if (!targetUrl || !corsState || !corsState.isFirebaseUrl) return null;
+
+  if (corsState.status === 'checking') {
+    return (
+      <div className="mt-1.5 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-gray-300">
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-gray-400 shrink-0" />
+        <span>Checking Firebase Storage CORS for this domain...</span>
+      </div>
+    );
+  }
+
+  if (corsState.status === 'allowed') {
+    return (
+      <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold">
+        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+        <span>{corsState.message || 'Firebase Storage CORS OK'}</span>
+      </div>
+    );
+  }
+
+  if (corsState.status === 'blocked' || corsState.status === 'http_error' || corsState.status === 'unreachable') {
+    const isBlocked = corsState.status === 'blocked';
+    const copyText = (text: string, which: 'json' | 'cmd') => {
+      navigator.clipboard?.writeText(text).then(() => {
+        setCopiedCmd(which);
+        setTimeout(() => setCopiedCmd(null), 2000);
+      }).catch(() => {});
+    };
+
+    return (
+      <div
+        className={`mt-1.5 p-2.5 rounded-xl border space-y-1.5 ${
+          isBlocked
+            ? 'bg-red-500/15 border-red-500/45 text-red-200'
+            : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 text-[11px] font-bold">
+            <AlertCircle
+              className={`w-4 h-4 shrink-0 mt-0.5 ${isBlocked ? 'text-red-400' : 'text-amber-400'}`}
+            />
+            <span>{corsState.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRecheckNonce((n) => n + 1)}
+            className="shrink-0 px-2 py-0.5 rounded bg-black/40 hover:bg-black/60 text-[10px] font-bold text-white cursor-pointer"
+          >
+            Re-test
+          </button>
+        </div>
+        {isBlocked && (
+          <div className="pl-6 space-y-1.5 text-[10px] text-red-100/85">
+            <p>
+              Allow <code className="px-1 py-0.5 rounded bg-black/40 text-white">{CLOUDFLARE_WORKERS_DOMAIN}</code> in
+              Firebase Storage CORS (<code className="px-1 py-0.5 rounded bg-black/40">cors.json</code>):
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => copyText(FIREBASE_CORS_JSON_SNIPPET, 'json')}
+                className="px-2 py-1 rounded-lg bg-black/50 hover:bg-black/70 border border-white/15 text-[10px] font-bold text-white cursor-pointer"
+              >
+                {copiedCmd === 'json' ? 'Copied cors.json!' : 'Copy cors.json'}
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText(FIREBASE_CORS_GCLOUD_COMMAND, 'cmd')}
+                className="px-2 py-1 rounded-lg bg-black/50 hover:bg-black/70 border border-white/15 text-[10px] font-bold text-white cursor-pointer"
+              >
+                {copiedCmd === 'cmd' ? 'Copied gcloud command!' : 'Copy gcloud CORS command'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+};
+
+interface QualityLinksFieldsProps {
+  link480p: string;
+  link720p: string;
+  link1080p: string;
+  onChange: (field: 'link480p' | 'link720p' | 'link1080p', value: string) => void;
+}
+
+const QualityLinksFields: React.FC<QualityLinksFieldsProps> = ({
+  link480p,
+  link720p,
+  link1080p,
+  onChange,
+}) => (
+  <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-gray-200 font-bold">
+        Quality Stream Links <span className="text-gray-400 font-normal">(Separate URL per quality — Optional)</span>
+      </span>
+    </div>
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <div>
+        <label className="block text-[10px] font-bold text-emerald-300 mb-1">
+          480p Link (480pLink)
+        </label>
+        <input
+          type="url"
+          value={link480p}
+          onChange={(e) => onChange('link480p', e.target.value)}
+          placeholder="https://... or http://... 480p"
+          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+        />
+      </div>
+      <div>
+        <label className="block text-[10px] font-bold text-amber-300 mb-1">
+          720p Link (720pLink — Default)
+        </label>
+        <input
+          type="url"
+          value={link720p}
+          onChange={(e) => onChange('link720p', e.target.value)}
+          placeholder="https://... or http://... 720p"
+          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+        />
+      </div>
+      <div>
+        <label className="block text-[10px] font-bold text-sky-300 mb-1">
+          1080p Link (1080pLink)
+        </label>
+        <input
+          type="url"
+          value={link1080p}
+          onChange={(e) => onChange('link1080p', e.target.value)}
+          placeholder="https://... or http://... 1080p"
+          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+        />
+      </div>
+    </div>
+    <p className="text-[10px] text-gray-400">
+      Switching Auto / 480p / 720p / 1080p in the player loads that quality&apos;s exact stream URL directly.
+    </p>
+  </div>
+);
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'admin' }) => {
   const {
@@ -244,6 +423,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     artist: '',
     thumbnailUrl: '',
     videoUrl: '',
+    link480p: '',
+    link720p: '',
+    link1080p: '',
     backupVideoUrl: '',
     category: 'Ugandan' as MusicCategory,
     duration: '3:30'
@@ -265,6 +447,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     director: '',
     cast: '',
     videoUrl: '',
+    link480p: '',
+    link720p: '',
+    link1080p: '',
     backupVideoUrl: '',
     trailerUrl: '',
     fileSizeMb: 450,
@@ -284,6 +469,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     episodeNumber: 1,
     episodeTitle: '',
     videoUrl: '',
+    link480p: '',
+    link720p: '',
+    link1080p: '',
     backupVideoUrl: '',
     trailerUrl: '',
     duration: '42m',
@@ -328,6 +516,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     description: '',
     posterUrl: '',
     videoUrl: '',
+    link480p: '',
+    link720p: '',
+    link1080p: '',
     backupVideoUrl: '',
     vjName: 'VJ Junior',
     genre: 'Ugandan Hits',
@@ -803,6 +994,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       director: movie.director,
       cast: movie.cast.join(', '),
       videoUrl: movie.videoUrl,
+      link480p: movie.link480p || '',
+      link720p: movie.link720p || '',
+      link1080p: movie.link1080p || '',
       backupVideoUrl: movie.backupVideoUrl || '',
       trailerUrl: movie.trailerUrl || '',
       fileSizeMb: movie.fileSizeMb,
@@ -824,6 +1018,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       artist: video.artist,
       thumbnailUrl: video.thumbnailUrl,
       videoUrl: video.videoUrl,
+      link480p: video.link480p || '',
+      link720p: video.link720p || '',
+      link1080p: video.link1080p || '',
       backupVideoUrl: video.backupVideoUrl || '',
       category: video.category,
       duration: video.duration || '3:30'
@@ -844,6 +1041,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       description: premiere.description || '',
       posterUrl: premiere.posterUrl || '',
       videoUrl: premiere.videoUrl || '',
+      link480p: premiere.link480p || '',
+      link720p: premiere.link720p || '',
+      link1080p: premiere.link1080p || '',
       backupVideoUrl: premiere.backupVideoUrl || '',
       vjName: premiere.vjName || '',
       genre: premiere.genre || 'Ugandan Hits',
@@ -899,9 +1099,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       showToast('Please enter a Premiere title.');
       return;
     }
+    const resolvedPremiereVideoUrl =
+      premiereForm.videoUrl.trim() ||
+      premiereForm.link720p.trim() ||
+      premiereForm.link480p.trim() ||
+      premiereForm.link1080p.trim();
     if (
       (premiereForm.statusOverride === 'live' || premiereForm.statusOverride === 'past') &&
-      !premiereForm.videoUrl.trim()
+      !resolvedPremiereVideoUrl
     ) {
       showToast('Please add a Video URL for a Live or Past premiere.');
       return;
@@ -920,7 +1125,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           description: premiereForm.description.trim(),
           posterUrl: premiereForm.posterUrl.trim(),
           backdropUrl: premiereForm.posterUrl.trim(),
-          videoUrl: premiereForm.videoUrl.trim(),
+          videoUrl: resolvedPremiereVideoUrl,
+          link480p: premiereForm.link480p.trim(),
+          link720p: premiereForm.link720p.trim(),
+          link1080p: premiereForm.link1080p.trim(),
           backupVideoUrl: premiereForm.backupVideoUrl.trim(),
           vjName: premiereForm.vjName.trim(),
           genre: premiereForm.genre.trim(),
@@ -936,7 +1144,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           description: premiereForm.description.trim(),
           posterUrl: premiereForm.posterUrl.trim(),
           backdropUrl: premiereForm.posterUrl.trim(),
-          videoUrl: premiereForm.videoUrl.trim(),
+          videoUrl: resolvedPremiereVideoUrl,
+          link480p: premiereForm.link480p.trim(),
+          link720p: premiereForm.link720p.trim(),
+          link1080p: premiereForm.link1080p.trim(),
           backupVideoUrl: premiereForm.backupVideoUrl.trim(),
           vjName: premiereForm.vjName.trim(),
           genre: premiereForm.genre.trim(),
@@ -1000,7 +1211,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const handleSaveMusicVideo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!musicForm.title.trim() || !musicForm.artist.trim() || !musicForm.videoUrl.trim()) {
+    const resolvedMusicVideoUrl =
+      musicForm.videoUrl.trim() ||
+      musicForm.link720p.trim() ||
+      musicForm.link480p.trim() ||
+      musicForm.link1080p.trim();
+    if (!musicForm.title.trim() || !musicForm.artist.trim() || !resolvedMusicVideoUrl) {
       showToast('Please enter Song Title, Artist Name, and Video URL.');
       return;
     }
@@ -1013,7 +1229,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           title: musicForm.title.trim(),
           artist: musicForm.artist.trim(),
           thumbnailUrl: musicForm.thumbnailUrl.trim(),
-          videoUrl: musicForm.videoUrl.trim(),
+          videoUrl: resolvedMusicVideoUrl,
+          link480p: musicForm.link480p.trim(),
+          link720p: musicForm.link720p.trim(),
+          link1080p: musicForm.link1080p.trim(),
           backupVideoUrl: musicForm.backupVideoUrl.trim(),
           category: musicForm.category,
           duration: musicForm.duration.trim() || '3:30'
@@ -1023,7 +1242,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           title: musicForm.title.trim(),
           artist: musicForm.artist.trim(),
           thumbnailUrl: musicForm.thumbnailUrl.trim(),
-          videoUrl: musicForm.videoUrl.trim(),
+          videoUrl: resolvedMusicVideoUrl,
+          link480p: musicForm.link480p.trim(),
+          link720p: musicForm.link720p.trim(),
+          link1080p: musicForm.link1080p.trim(),
           backupVideoUrl: musicForm.backupVideoUrl.trim(),
           category: musicForm.category,
           duration: musicForm.duration.trim() || '3:30'
@@ -1045,7 +1267,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const handleSaveMovie = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!movieForm.posterUrl.trim() || !movieForm.videoUrl.trim()) {
+    const resolvedMovieVideoUrl =
+      movieForm.videoUrl.trim() ||
+      movieForm.link720p.trim() ||
+      movieForm.link480p.trim() ||
+      movieForm.link1080p.trim();
+    if (!movieForm.posterUrl.trim() || !resolvedMovieVideoUrl) {
       showToast('Please upload or provide both Poster and Video URLs.');
       return;
     }
@@ -1079,7 +1306,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             .split(',')
             .map((c) => c.trim())
             .filter(Boolean),
-          videoUrl: movieForm.videoUrl,
+          videoUrl: resolvedMovieVideoUrl,
+          link480p: movieForm.link480p.trim(),
+          link720p: movieForm.link720p.trim(),
+          link1080p: movieForm.link1080p.trim(),
           backupVideoUrl: movieForm.backupVideoUrl.trim(),
           trailerUrl: movieForm.trailerUrl.trim(),
           fileSizeMb: Number(movieForm.fileSizeMb),
@@ -1106,7 +1336,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             .split(',')
             .map((c) => c.trim())
             .filter(Boolean),
-          videoUrl: movieForm.videoUrl,
+          videoUrl: resolvedMovieVideoUrl,
+          link480p: movieForm.link480p.trim(),
+          link720p: movieForm.link720p.trim(),
+          link1080p: movieForm.link1080p.trim(),
           backupVideoUrl: movieForm.backupVideoUrl.trim(),
           trailerUrl: movieForm.trailerUrl.trim(),
           fileSizeMb: Number(movieForm.fileSizeMb),
@@ -1129,7 +1362,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const handleSaveTVShow = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!tvShowForm.poster.trim() || !tvShowForm.videoUrl.trim()) {
+    const resolvedTvVideoUrl =
+      tvShowForm.videoUrl.trim() ||
+      tvShowForm.link720p.trim() ||
+      tvShowForm.link480p.trim() ||
+      tvShowForm.link1080p.trim();
+    if (!tvShowForm.poster.trim() || !resolvedTvVideoUrl) {
       showToast('Please upload or enter both Poster and Video URLs.');
       return;
     }
@@ -1142,7 +1380,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         seasonNumber: Number(tvShowForm.seasonNumber),
         episodeNumber: Number(tvShowForm.episodeNumber),
         episodeTitle: tvShowForm.episodeTitle,
-        videoUrl: tvShowForm.videoUrl,
+        videoUrl: resolvedTvVideoUrl,
+        link480p: tvShowForm.link480p.trim(),
+        link720p: tvShowForm.link720p.trim(),
+        link1080p: tvShowForm.link1080p.trim(),
         backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
         trailerUrl: tvShowForm.trailerUrl.trim(),
         duration: tvShowForm.duration,
@@ -1157,6 +1398,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         episodeNumber: 1,
         episodeTitle: '',
         videoUrl: '',
+        link480p: '',
+        link720p: '',
+        link1080p: '',
         backupVideoUrl: '',
         trailerUrl: '',
         duration: '42m',
@@ -1649,6 +1893,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                                       episodeNumber: (s.seasons[s.seasons.length - 1]?.episodes.length || 0) + 1,
                                       episodeTitle: '',
                                       videoUrl: '',
+                                      link480p: '',
+                                      link720p: '',
+                                      link1080p: '',
                                       backupVideoUrl: '',
                                       trailerUrl: s.trailerUrl || '',
                                       duration: '45m',
@@ -2223,6 +2470,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                                   episodeNumber: (s.seasons[s.seasons.length - 1]?.episodes.length || 0) + 1,
                                   episodeTitle: '',
                                   videoUrl: '',
+                                  link480p: '',
+                                  link720p: '',
+                                  link1080p: '',
                                   backupVideoUrl: '',
                                   trailerUrl: s.trailerUrl || '',
                                   duration: '45m',
@@ -3353,7 +3603,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     </label>
                     <input
                       type="url"
-                      required
+                      required={!musicForm.link480p.trim() && !musicForm.link720p.trim() && !musicForm.link1080p.trim()}
                       value={musicForm.videoUrl}
                       onChange={(e) => {
                         if (musicFastStart?.url === '__local__') setMusicFastStart(null);
@@ -3363,6 +3613,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                     />
                     <FastStartStatusBadge result={musicFastStart?.result ?? null} />
+                    <FirebaseCorsStatusBadge
+                      urls={[
+                        musicForm.videoUrl,
+                        musicForm.link480p,
+                        musicForm.link720p,
+                        musicForm.link1080p,
+                        musicForm.backupVideoUrl,
+                      ]}
+                    />
+                    <QualityLinksFields
+                      link480p={musicForm.link480p}
+                      link720p={musicForm.link720p}
+                      link1080p={musicForm.link1080p}
+                      onChange={(field, value) => setMusicForm({ ...musicForm, [field]: value })}
+                    />
                     <div className="pt-1">
                       <label className="block text-gray-300 font-semibold mb-1">
                         Backup Link <span className="text-gray-400 font-normal">(Legacy link — auto-used if main link fails)</span>
@@ -3484,7 +3749,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   <label className="text-gray-200 font-bold block">Episode Video URL *</label>
                   <input
                     type="url"
-                    required
+                    required={!tvShowForm.link480p.trim() && !tvShowForm.link720p.trim() && !tvShowForm.link1080p.trim()}
                     value={tvShowForm.videoUrl}
                     onChange={(e) => {
                       if (tvFastStart?.url === '__local__') setTvFastStart(null);
@@ -3494,6 +3759,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
                   <FastStartStatusBadge result={tvFastStart?.result ?? null} />
+                  <FirebaseCorsStatusBadge
+                    urls={[
+                      tvShowForm.videoUrl,
+                      tvShowForm.link480p,
+                      tvShowForm.link720p,
+                      tvShowForm.link1080p,
+                      tvShowForm.backupVideoUrl,
+                    ]}
+                  />
+                  <QualityLinksFields
+                    link480p={tvShowForm.link480p}
+                    link720p={tvShowForm.link720p}
+                    link1080p={tvShowForm.link1080p}
+                    onChange={(field, value) => setTvShowForm({ ...tvShowForm, [field]: value })}
+                  />
                   <label className="text-gray-300 font-semibold block pt-1">
                     Backup Link <span className="text-gray-400 font-normal">(Legacy link)</span>
                   </label>
@@ -3715,7 +3995,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   )}
                   <input
                     type="url"
-                    required
+                    required={!movieForm.link480p.trim() && !movieForm.link720p.trim() && !movieForm.link1080p.trim()}
                     value={movieForm.videoUrl}
                     onChange={(e) => {
                       if (movieFastStart?.url === '__local__') setMovieFastStart(null);
@@ -3725,8 +4005,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
                   <FastStartStatusBadge result={movieFastStart?.result ?? null} />
+                  <FirebaseCorsStatusBadge
+                    urls={[
+                      movieForm.videoUrl,
+                      movieForm.link480p,
+                      movieForm.link720p,
+                      movieForm.link1080p,
+                      movieForm.backupVideoUrl,
+                    ]}
+                  />
                 </div>
               </div>
+
+              {/* Separate Quality Links (480pLink, 720pLink, 1080pLink) */}
+              <QualityLinksFields
+                link480p={movieForm.link480p}
+                link720p={movieForm.link720p}
+                link1080p={movieForm.link1080p}
+                onChange={(field, value) => setMovieForm({ ...movieForm, [field]: value })}
+              />
 
               {/* Backup Link (Legacy link) */}
               <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
@@ -3741,7 +4038,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                 />
                 <p className="text-[10px] text-gray-400">
-                  If the main movie link fails or times out within 5 seconds, the player automatically tries this Backup Link.
+                  If the main movie link fails, the player automatically tries this Backup Link.
                 </p>
               </div>
 
@@ -3982,7 +4279,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </label>
                 <input
                   type="url"
-                  required
+                  required={!tvShowForm.link480p.trim() && !tvShowForm.link720p.trim() && !tvShowForm.link1080p.trim()}
                   value={tvShowForm.videoUrl}
                   onChange={(e) => {
                     if (tvFastStart?.url === '__local__') setTvFastStart(null);
@@ -3992,7 +4289,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                 />
                 <FastStartStatusBadge result={tvFastStart?.result ?? null} />
+                <FirebaseCorsStatusBadge
+                  urls={[
+                    tvShowForm.videoUrl,
+                    tvShowForm.link480p,
+                    tvShowForm.link720p,
+                    tvShowForm.link1080p,
+                    tvShowForm.backupVideoUrl,
+                  ]}
+                />
               </div>
+
+              <QualityLinksFields
+                link480p={tvShowForm.link480p}
+                link720p={tvShowForm.link720p}
+                link1080p={tvShowForm.link1080p}
+                onChange={(field, value) => setTvShowForm({ ...tvShowForm, [field]: value })}
+              />
 
               <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
                 <label className="block text-gray-300 font-semibold">
@@ -4610,7 +4923,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   </label>
                 </div>
                 <FastStartStatusBadge result={premiereFastStart?.result ?? null} />
+                <FirebaseCorsStatusBadge
+                  urls={[
+                    premiereForm.videoUrl,
+                    premiereForm.link480p,
+                    premiereForm.link720p,
+                    premiereForm.link1080p,
+                    premiereForm.backupVideoUrl,
+                  ]}
+                />
               </div>
+
+              <QualityLinksFields
+                link480p={premiereForm.link480p}
+                link720p={premiereForm.link720p}
+                link1080p={premiereForm.link1080p}
+                onChange={(field, value) => setPremiereForm({ ...premiereForm, [field]: value })}
+              />
 
               <div>
                 <label className="block text-gray-300 font-semibold mb-1">

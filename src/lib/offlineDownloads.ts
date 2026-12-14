@@ -146,7 +146,28 @@ export function extractGoogleDriveFileId(rawUrl: string): string | null {
 }
 
 export function buildNetlifyDriveDownloadUrl(fileId: string): string {
-  return `/.netlify/functions/drive-download?fileId=${encodeURIComponent(fileId)}`;
+  return `/api/drive-download?fileId=${encodeURIComponent(fileId)}`;
+}
+
+/**
+ * Normalizes HTTPS video links (Firebase, CDN MP4, Google Drive) for DIRECT <video src> playback
+ * with zero Worker proxy. Converts Drive /view, /preview, /open links into direct HTTPS download URLs.
+ */
+export function toDirectPlayableVideoUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  const driveFileId = extractGoogleDriveFileId(trimmed);
+  if (driveFileId) {
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.includes('drive.usercontent.google.com/download') ||
+      lower.includes('drive.google.com/uc?')
+    ) {
+      return trimmed.replace(/^http:\/\//i, 'https://');
+    }
+    return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t`;
+  }
+  return trimmed;
 }
 
 export function isSafeExternalHttpUrl(rawUrl: string): boolean {
@@ -168,7 +189,7 @@ export function buildHttpsVideoProxyUrl(
   rawUrl: string,
   options: { probe?: boolean } = {}
 ): string {
-  const base = `/.netlify/functions/video-proxy?url=${encodeURIComponent(rawUrl.trim())}`;
+  const base = `/api/video-proxy?url=${encodeURIComponent(rawUrl.trim())}`;
   return options.probe ? `${base}&probe=1` : base;
 }
 

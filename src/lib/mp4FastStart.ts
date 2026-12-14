@@ -185,7 +185,7 @@ export async function checkLocalVideoFileFastStart(file: File): Promise<Mp4FastS
 
 /**
  * Checks remote MP4 URL for FastStart (moov before mdat) using a tiny 64KB Range request
- * via /.netlify/functions/video-proxy?url=...&faststart=1.
+ * via /api/video-proxy?url=...&faststart=1.
  */
 export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastStartResult> {
   const trimmed = (rawUrl || '').trim();
@@ -198,7 +198,7 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
 
   try {
     const res = await fetch(
-      `/.netlify/functions/video-proxy?url=${encodeURIComponent(trimmed)}&faststart=1`,
+      `/api/video-proxy?url=${encodeURIComponent(trimmed)}&faststart=1`,
       { cache: 'no-store' }
     );
     const data = await res.json().catch(() => null);
@@ -239,3 +239,130 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
     return { status: 'unknown', isMp4: false, isFastStart: true, moovPosition: 'unknown' };
   }
 }
+
+export const CLOUDFLARE_WORKERS_DOMAIN = 'moviekart-ug.quraishmino927.workers.dev';
+
+export const FIREBASE_CORS_JSON_SNIPPET = `[
+  {
+    "origin": [
+      "https://moviekart-ug.quraishmino927.workers.dev",
+      "https://moviekartug.netlify.app",
+      "http://localhost:3000"
+    ],
+    "method": ["GET", "HEAD", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "Accept-Ranges",
+      "Range",
+      "If-Range",
+      "ETag",
+      "Last-Modified",
+      "x-goog-resumable"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]`;
+
+export const FIREBASE_CORS_GCLOUD_COMMAND =
+  'gcloud storage buckets update gs://moviekart-ug.firebasestorage.app --cors-file=cors.json';
+
+export interface FirebaseCorsCheckResult {
+  isFirebaseUrl: boolean;
+  status: 'idle' | 'checking' | 'allowed' | 'blocked' | 'http_error' | 'unreachable';
+  origin: string;
+  httpStatus?: number;
+  message?: string;
+}
+
+export function isFirebaseStorageUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'firebasestorage.googleapis.com' ||
+      host === 'storage.googleapis.com' ||
+      host.endsWith('.firebasestorage.app')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Tests whether a Firebase Storage video URL permits CORS requests from the current domain
+ * using a tiny 1-byte Range probe (never downloads the video).
+ */
+export async function checkFirebaseStorageCors(rawUrl: string): Promise<FirebaseCorsCheckResult> {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : CLOUDFLARE_WORKERS_DOMAIN;
+  const trimmed = (rawUrl || '').trim();
+
+  if (!isFirebaseStorageUrl(trimmed)) {
+    return { isFirebaseUrl: false, status: 'idle', origin };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const res = await fetch(trimmed, {
+      method: 'GET',
+      mode: 'cors',
+      headers: { Range: 'bytes=0-0' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok || res.status === 206) {
+      return {
+        isFirebaseUrl: true,
+        status: 'allowed',
+        origin,
+        httpStatus: res.status,
+        message: `Firebase Storage CORS allowed on ${host}`,
+      };
+    }
+
+    return {
+      isFirebaseUrl: true,
+      status: 'http_error',
+      origin,
+      httpStatus: res.status,
+      message: `Firebase link returned HTTP ${res.status}. Check Storage Rules or token.`,
+    };
+  } catch {
+    clearTimeout(timer);
+    // Confirm whether the URL is actually reachable via no-cors HEAD (distinguishes CORS block from offline)
+    const noCorsController = new AbortController();
+    const noCorsTimer = setTimeout(() => noCorsController.abort(), 4000);
+    try {
+      await fetch(trimmed, {
+        method: 'HEAD',
+        mode: 'no-cors',
+        cache: 'no-store',
+        signal: noCorsController.signal,
+      });
+      clearTimeout(noCorsTimer);
+      return {
+        isFirebaseUrl: true,
+        status: 'blocked',
+        origin,
+        message: `Firebase link is blocked by CORS on ${host}. Add ${CLOUDFLARE_WORKERS_DOMAIN} to Firebase Storage CORS.`,
+      };
+    } catch {
+      clearTimeout(noCorsTimer);
+      return {
+        isFirebaseUrl: true,
+        status: 'unreachable',
+        origin,
+        message: `Could not probe Firebase link from ${host} (CORS blocked or network offline).`,
+      };
+    }
+  }
+}
+

@@ -17,6 +17,7 @@ const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const ALLOWED_ORIGINS = new Set([
+  'https://moviekart-ug.quraishmino927.workers.dev',
   'https://moviekartug.netlify.app',
   'http://localhost:3000',
   'http://localhost:5173',
@@ -27,12 +28,13 @@ function getCorsOrigin(req: Request): string {
   const origin = req.headers.get('origin') || '';
   if (
     ALLOWED_ORIGINS.has(origin) ||
+    /^https:\/\/moviekart-ug(?:\.[a-z0-9-]+)?\.workers\.dev$/i.test(origin) ||
     /^https:\/\/[a-z0-9-]+--moviekartug\.netlify\.app$/i.test(origin) ||
     /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin)
   ) {
     return origin;
   }
-  return 'https://moviekartug.netlify.app';
+  return 'https://moviekart-ug.quraishmino927.workers.dev';
 }
 
 function buildCorsHeaders(req: Request, extra: Record<string, string> = {}): Headers {
@@ -387,6 +389,7 @@ export default async function handler(req: Request): Promise<Response> {
   const upstreamHeaders: Record<string, string> = {
     'User-Agent': DESKTOP_UA,
     Accept: 'video/*,application/octet-stream;q=0.9,*/*;q=0.5',
+    'Accept-Encoding': 'identity',
   };
 
   const rangeHeader = req.headers.get('range');
@@ -405,6 +408,16 @@ export default async function handler(req: Request): Promise<Response> {
 
   const abortController = new AbortController();
   const timeoutTimer = setTimeout(() => abortController.abort(), UPSTREAM_TIMEOUT_MS);
+  const handleReqAbort = () => {
+    abortController.abort();
+  };
+  if (req.signal) {
+    if (req.signal.aborted) {
+      clearTimeout(timeoutTimer);
+      return new Response(null, { status: 499, headers: buildCorsHeaders(req) });
+    }
+    req.signal.addEventListener('abort', handleReqAbort, { once: true });
+  }
 
   try {
     let upstream = await fetchWithSafeRedirects(
@@ -413,6 +426,21 @@ export default async function handler(req: Request): Promise<Response> {
       upstreamHeaders,
       abortController.signal
     );
+
+    // Some origin servers reject HEAD (403/405); fall back to a tiny 1-byte Range GET for metadata
+    if (req.method === 'HEAD' && !isFastStartCheck && (upstream.status === 403 || upstream.status === 405)) {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
+      }
+      upstream = await fetchWithSafeRedirects(
+        validatedInitial.toString(),
+        'GET',
+        { ...upstreamHeaders, Range: upstreamHeaders.Range || 'bytes=0-0' },
+        abortController.signal
+      );
+    }
 
     if ((isProbe || isFastStartCheck) && (upstream.status === 416 || upstream.status === 501) && upstreamHeaders.Range) {
       try {
@@ -445,6 +473,21 @@ export default async function handler(req: Request): Promise<Response> {
         status: upstream.status,
         error: `Video server (${validatedInitial.host}) returned a web/error page instead of a video stream (HTTP ${upstream.status}).`,
       });
+    }
+
+    if (upstream.status === 416 && !isProbe && !isFastStartCheck) {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
+      }
+      const headers416 = buildCorsHeaders(req, {
+        'Cache-Control': 'no-store',
+        'Accept-Ranges': 'bytes',
+      });
+      const cr416 = upstream.headers.get('content-range');
+      if (cr416) headers416.set('Content-Range', cr416);
+      return new Response(null, { status: 416, headers: headers416 });
     }
 
     if (!upstream.ok) {
@@ -497,7 +540,8 @@ export default async function handler(req: Request): Promise<Response> {
     const responseHeaders = buildCorsHeaders(req, {
       'Content-Type': outContentType,
       'Content-Disposition': 'inline',
-      'Cache-Control': 'private, max-age=120',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
     });
@@ -512,7 +556,24 @@ export default async function handler(req: Request): Promise<Response> {
       responseHeaders.set('Content-Range', contentRange);
     }
 
+    const etag = upstream.headers.get('etag');
+    if (etag) {
+      responseHeaders.set('ETag', etag);
+    }
+
+    const lastModified = upstream.headers.get('last-modified');
+    if (lastModified) {
+      responseHeaders.set('Last-Modified', lastModified);
+    }
+
     if (req.method === 'HEAD' || !upstream.body) {
+      if (upstream.body) {
+        try {
+          await upstream.body.cancel();
+        } catch {
+          // ignore
+        }
+      }
       return new Response(null, {
         status: upstream.status === 206 ? 206 : 200,
         headers: responseHeaders,
@@ -525,6 +586,9 @@ export default async function handler(req: Request): Promise<Response> {
     });
   } catch (err) {
     clearTimeout(timeoutTimer);
+    if (req.signal?.aborted) {
+      return new Response(null, { status: 499, headers: buildCorsHeaders(req) });
+    }
     const isTimeout = err instanceof Error && err.name === 'AbortError';
     const message = isTimeout
       ? `Connection to ${validatedInitial.host} timed out after ${Math.round(UPSTREAM_TIMEOUT_MS / 1000)}s.`
@@ -535,5 +599,7 @@ export default async function handler(req: Request): Promise<Response> {
       ok: false,
       error: message,
     });
+  } finally {
+    req.signal?.removeEventListener('abort', handleReqAbort);
   }
 }

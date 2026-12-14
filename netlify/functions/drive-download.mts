@@ -11,6 +11,7 @@ const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const ALLOWED_ORIGINS = new Set([
+  'https://moviekart-ug.quraishmino927.workers.dev',
   'https://moviekartug.netlify.app',
   'http://localhost:3000',
   'http://localhost:5173',
@@ -21,12 +22,13 @@ function getCorsOrigin(req: Request): string {
   const origin = req.headers.get('origin') || '';
   if (
     ALLOWED_ORIGINS.has(origin) ||
+    /^https:\/\/moviekart-ug(?:\.[a-z0-9-]+)?\.workers\.dev$/i.test(origin) ||
     /^https:\/\/[a-z0-9-]+--moviekartug\.netlify\.app$/i.test(origin) ||
     /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin)
   ) {
     return origin;
   }
-  return 'https://moviekartug.netlify.app';
+  return 'https://moviekart-ug.quraishmino927.workers.dev';
 }
 
 function buildCorsHeaders(req: Request, extra: Record<string, string> = {}): Headers {
@@ -235,6 +237,7 @@ export default async function handler(req: Request): Promise<Response> {
     let upstream = await fetch(initialDriveUrl, {
       method: 'GET',
       redirect: 'follow',
+      signal: req.signal,
       headers: firstHeaders,
     });
 
@@ -269,6 +272,7 @@ export default async function handler(req: Request): Promise<Response> {
       upstream = await fetch(confirmUrl, {
         method: 'GET',
         redirect: 'follow',
+        signal: req.signal,
         headers: confirmHeaders,
       });
 
@@ -294,7 +298,8 @@ export default async function handler(req: Request): Promise<Response> {
 
     const responseHeaders = buildCorsHeaders(req, {
       'Content-Type': outContentType,
-      'Cache-Control': isInlineStream ? 'private, max-age=300' : 'no-store',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
     });
@@ -335,6 +340,9 @@ export default async function handler(req: Request): Promise<Response> {
       headers: responseHeaders,
     });
   } catch (err) {
+    if (req.signal?.aborted) {
+      return new Response(null, { status: 499, headers: buildCorsHeaders(req) });
+    }
     const message = err instanceof Error ? err.message : 'Failed to stream video';
     return jsonError(req, 502, message);
   }

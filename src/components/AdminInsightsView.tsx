@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -23,9 +23,21 @@ import {
   Radio,
   HardDrive,
   UserPlus,
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+  ShieldCheck,
 } from 'lucide-react';
 import { LiveTVChannel, Movie, TVShow, UserAccount } from '../types';
 import { getUserTrialInfo, MS_PER_DAY } from '../lib/trial';
+import {
+  isFirebaseStorageUrl,
+  checkFirebaseStorageCors,
+  FirebaseCorsCheckResult,
+  FIREBASE_CORS_JSON_SNIPPET,
+  FIREBASE_CORS_GCLOUD_COMMAND,
+  CLOUDFLARE_WORKERS_DOMAIN,
+} from '../lib/mp4FastStart';
 
 interface AdminInsightsViewProps {
   users: UserAccount[];
@@ -152,6 +164,66 @@ export const AdminInsightsView: React.FC<AdminInsightsViewProps> = ({
 }) => {
   const [growthMetric, setGrowthMetric] = useState<'cumulative' | 'daily'>('cumulative');
   const [statusChartType, setStatusChartType] = useState<'donut' | 'bar'>('donut');
+  const [catalogCorsResult, setCatalogCorsResult] = useState<FirebaseCorsCheckResult | null>(null);
+  const [corsCopied, setCorsCopied] = useState<'domain' | 'json' | 'cmd' | null>(null);
+
+  const sampleFirebaseVideoUrl = useMemo(() => {
+    for (const m of movies) {
+      for (const candidate of [m.videoUrl, m.link720p, m.link480p, m.link1080p, m.backupVideoUrl]) {
+        if (candidate && isFirebaseStorageUrl(candidate)) return candidate;
+      }
+    }
+    for (const show of tvShows) {
+      for (const season of show.seasons || []) {
+        for (const ep of season.episodes || []) {
+          for (const candidate of [ep.videoUrl, ep.link720p, ep.link480p, ep.link1080p, ep.backupVideoUrl]) {
+            if (candidate && isFirebaseStorageUrl(candidate)) return candidate;
+          }
+        }
+      }
+    }
+    return '';
+  }, [movies, tvShows]);
+
+  const runCatalogCorsCheck = async () => {
+    if (!sampleFirebaseVideoUrl) {
+      setCatalogCorsResult(null);
+      return;
+    }
+    setCatalogCorsResult({
+      isFirebaseUrl: true,
+      status: 'checking',
+      origin: typeof window !== 'undefined' ? window.location.origin : '',
+    });
+    const res = await checkFirebaseStorageCors(sampleFirebaseVideoUrl);
+    setCatalogCorsResult(res);
+  };
+
+  useEffect(() => {
+    if (!sampleFirebaseVideoUrl) {
+      setCatalogCorsResult(null);
+      return;
+    }
+    let cancelled = false;
+    setCatalogCorsResult({
+      isFirebaseUrl: true,
+      status: 'checking',
+      origin: typeof window !== 'undefined' ? window.location.origin : '',
+    });
+    checkFirebaseStorageCors(sampleFirebaseVideoUrl).then((res) => {
+      if (!cancelled) setCatalogCorsResult(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sampleFirebaseVideoUrl]);
+
+  const copySnippet = (text: string, which: 'domain' | 'json' | 'cmd') => {
+    navigator.clipboard?.writeText(text).then(() => {
+      setCorsCopied(which);
+      setTimeout(() => setCorsCopied(null), 2000);
+    }).catch(() => {});
+  };
 
   const analytics = useMemo(() => {
     const nowMs = Date.now();
@@ -698,20 +770,89 @@ export const AdminInsightsView: React.FC<AdminInsightsViewProps> = ({
         </section>
 
         <section className="p-5 sm:p-6 rounded-2xl bg-[#121217] border border-white/10 space-y-4">
-          <h3 className="text-sm font-bold text-white font-['Outfit']">
-            Firebase Storage Media Pipeline
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white font-['Outfit']">
+              Firebase Storage &amp; Cloudflare Domain Check
+            </h3>
+            {sampleFirebaseVideoUrl && (
+              <button
+                type="button"
+                onClick={() => void runCatalogCorsCheck()}
+                className="text-xs font-semibold text-red-400 hover:text-red-300 transition-colors cursor-pointer"
+              >
+                Re-test CORS
+              </button>
+            )}
+          </div>
           <p className="text-xs text-gray-400 leading-relaxed">
-            Posters are stored in <code className="text-red-400">posters/</code> and video streams in{' '}
-            <code className="text-red-400">videos/</code> inside{' '}
-            <code className="text-gray-200">moviekart-ug.firebasestorage.app</code>.
+            Posters and videos in <code className="text-gray-200">moviekart-ug.firebasestorage.app</code> stream
+            directly via HTTPS. Add <code className="text-white">{CLOUDFLARE_WORKERS_DOMAIN}</code> to Firebase
+            Auth Authorized Domains &amp; Storage CORS.
           </p>
+
+          {catalogCorsResult && catalogCorsResult.status === 'checking' && (
+            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-white/5 border border-white/10 text-xs text-gray-300">
+              <Loader2 className="w-4 h-4 animate-spin text-gray-400 shrink-0" />
+              <span>Testing Firebase Storage CORS for this domain...</span>
+            </div>
+          )}
+
+          {catalogCorsResult && catalogCorsResult.status === 'allowed' && (
+            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{catalogCorsResult.message}</span>
+            </div>
+          )}
+
+          {catalogCorsResult &&
+            (catalogCorsResult.status === 'blocked' ||
+              catalogCorsResult.status === 'http_error' ||
+              catalogCorsResult.status === 'unreachable') && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-200 space-y-2">
+                <div className="flex items-start gap-2 font-bold">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{catalogCorsResult.message}</span>
+                </div>
+              </div>
+            )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => copySnippet(CLOUDFLARE_WORKERS_DOMAIN, 'domain')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-gray-200 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#E50914]" />
+              <span>{corsCopied === 'domain' ? 'Copied Domain!' : `Copy Auth Domain`}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => copySnippet(FIREBASE_CORS_JSON_SNIPPET, 'json')}
+              className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-gray-200 cursor-pointer"
+            >
+              {corsCopied === 'json' ? 'Copied cors.json!' : 'Copy cors.json'}
+            </button>
+            <button
+              type="button"
+              onClick={() => copySnippet(FIREBASE_CORS_GCLOUD_COMMAND, 'cmd')}
+              className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-gray-200 cursor-pointer"
+            >
+              {corsCopied === 'cmd' ? 'Copied gcloud cmd!' : 'Copy gcloud CORS cmd'}
+            </button>
+          </div>
+
           <div className="pt-3 border-t border-white/5 flex items-center justify-between text-xs">
             <span className="text-gray-400 flex items-center gap-1.5">
               <HardDrive className="w-4 h-4 text-[#E50914]" />
               <span>Storage Pipeline</span>
             </span>
-            <span className="text-[#16A34A] font-semibold">Connected</span>
+            <span
+              className={`font-semibold ${
+                catalogCorsResult?.status === 'blocked' ? 'text-red-400' : 'text-[#16A34A]'
+              }`}
+            >
+              {catalogCorsResult?.status === 'blocked' ? 'CORS Blocked' : 'Connected'}
+            </span>
           </div>
         </section>
       </div>

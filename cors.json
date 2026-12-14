@@ -1,0 +1,22 @@
+[
+  {
+    "origin": [
+      "https://moviekart-ug.quraishmino927.workers.dev",
+      "https://moviekartug.netlify.app",
+      "http://localhost:3000"
+    ],
+    "method": ["GET", "HEAD", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "Accept-Ranges",
+      "Range",
+      "If-Range",
+      "ETag",
+      "Last-Modified",
+      "x-goog-resumable"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

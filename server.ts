@@ -553,7 +553,14 @@ async function startServer() {
     }
   });
 
-  app.all('/.netlify/functions/drive-download', async (req: Request, res: Response) => {
+  app.all(['/api/drive-download', '/.netlify/functions/drive-download'], async (req: Request, res: Response) => {
+    const reqAbortController = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        reqAbortController.abort();
+      }
+    });
+
     try {
       const fullUrl = `http://${req.headers.host || 'localhost:3000'}${req.originalUrl}`;
       const headers = new Headers();
@@ -565,9 +572,15 @@ async function startServer() {
       const webReq = new globalThis.Request(fullUrl, {
         method: req.method,
         headers,
+        signal: reqAbortController.signal,
       });
 
       const webRes = await driveDownloadHandler(webReq);
+      if (res.writableEnded || reqAbortController.signal.aborted) {
+        await webRes.body?.cancel().catch(() => {});
+        return;
+      }
+
       res.status(webRes.status);
       webRes.headers.forEach((value, key) => {
         res.setHeader(key, value);
@@ -593,6 +606,7 @@ async function startServer() {
       });
       nodeStream.pipe(res);
     } catch (error) {
+      if (reqAbortController.signal.aborted) return;
       if (!res.headersSent) {
         res.status(502).json({
           error: error instanceof Error ? error.message : 'Drive download proxy error',
@@ -601,7 +615,14 @@ async function startServer() {
     }
   });
 
-  app.all('/.netlify/functions/video-proxy', async (req: Request, res: Response) => {
+  app.all(['/api/video-proxy', '/.netlify/functions/video-proxy'], async (req: Request, res: Response) => {
+    const reqAbortController = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        reqAbortController.abort();
+      }
+    });
+
     try {
       if (req.method !== 'OPTIONS') {
         const targetUrl = typeof req.query.url === 'string' ? req.query.url : '';
@@ -630,9 +651,15 @@ async function startServer() {
       const webReq = new globalThis.Request(fullUrl, {
         method: req.method,
         headers,
+        signal: reqAbortController.signal,
       });
 
       const webRes = await videoProxyHandler(webReq);
+      if (res.writableEnded || reqAbortController.signal.aborted) {
+        await webRes.body?.cancel().catch(() => {});
+        return;
+      }
+
       res.status(webRes.status);
       webRes.headers.forEach((value, key) => {
         res.setHeader(key, value);
@@ -658,6 +685,7 @@ async function startServer() {
       });
       nodeStream.pipe(res);
     } catch (error) {
+      if (reqAbortController.signal.aborted) return;
       if (!res.headersSent) {
         res.status(502).json({
           ok: false,

@@ -260,6 +260,9 @@ interface MovieContextType {
     artist: string;
     thumbnailUrl: string;
     videoUrl: string;
+    link480p?: string;
+    link720p?: string;
+    link1080p?: string;
     backupVideoUrl?: string;
     category: MusicCategory;
     duration: string;
@@ -272,6 +275,9 @@ interface MovieContextType {
     posterUrl: string;
     backdropUrl?: string;
     videoUrl: string;
+    link480p?: string;
+    link720p?: string;
+    link1080p?: string;
     backupVideoUrl?: string;
     vjName?: string;
     genre?: string;
@@ -290,6 +296,9 @@ interface MovieContextType {
     episodeNumber: number;
     episodeTitle: string;
     videoUrl: string;
+    link480p?: string;
+    link720p?: string;
+    link1080p?: string;
     backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
@@ -832,6 +841,21 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
             (typeof data.legacyVideoUrl === 'string' && data.legacyVideoUrl.trim()) ||
             '';
+          const link480p =
+            (typeof data['480pLink'] === 'string' && data['480pLink'].trim()) ||
+            (typeof data.link480p === 'string' && data.link480p.trim()) ||
+            (typeof data.videoUrl480p === 'string' && data.videoUrl480p.trim()) ||
+            '';
+          const link720p =
+            (typeof data['720pLink'] === 'string' && data['720pLink'].trim()) ||
+            (typeof data.link720p === 'string' && data.link720p.trim()) ||
+            (typeof data.videoUrl720p === 'string' && data.videoUrl720p.trim()) ||
+            '';
+          const link1080p =
+            (typeof data['1080pLink'] === 'string' && data['1080pLink'].trim()) ||
+            (typeof data.link1080p === 'string' && data.link1080p.trim()) ||
+            (typeof data.videoUrl1080p === 'string' && data.videoUrl1080p.trim()) ||
+            '';
           const trailerUrl =
             (typeof data.trailerUrl === 'string' && data.trailerUrl.trim()) ||
             (typeof data.trailerURL === 'string' && data.trailerURL.trim()) ||
@@ -882,6 +906,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             director: typeof data.director === 'string' ? data.director : '',
             cast: Array.isArray(data.cast) ? (data.cast as string[]) : [],
             videoUrl: videoUrl.trim(),
+            link480p: link480p || undefined,
+            link720p: link720p || undefined,
+            link1080p: link1080p || undefined,
             backupVideoUrl: backupVideoUrl || undefined,
             trailerUrl: trailerUrl || undefined,
             fileSizeMb: typeof data.fileSizeMb === 'number' ? data.fileSizeMb : 450,
@@ -966,7 +993,34 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             isFeatured: Boolean(data.isFeatured),
             isUgandanExclusive: Boolean(data.isUgandanExclusive),
             vjTracks: Array.isArray(data.vjTracks) ? (data.vjTracks as VJTrack[]) : [],
-            seasons: Array.isArray(data.seasons) ? (data.seasons as TVShow['seasons']) : [],
+            seasons: Array.isArray(data.seasons)
+              ? (data.seasons as TVShow['seasons']).map((sn) => ({
+                  ...sn,
+                  episodes: Array.isArray(sn.episodes)
+                    ? sn.episodes.map((ep) => {
+                        const rawEp = ep as unknown as Record<string, unknown>;
+                        const ep480 =
+                          (typeof rawEp['480pLink'] === 'string' && rawEp['480pLink'].trim()) ||
+                          (typeof rawEp.link480p === 'string' && rawEp.link480p.trim()) ||
+                          undefined;
+                        const ep720 =
+                          (typeof rawEp['720pLink'] === 'string' && rawEp['720pLink'].trim()) ||
+                          (typeof rawEp.link720p === 'string' && rawEp.link720p.trim()) ||
+                          undefined;
+                        const ep1080 =
+                          (typeof rawEp['1080pLink'] === 'string' && rawEp['1080pLink'].trim()) ||
+                          (typeof rawEp.link1080p === 'string' && rawEp.link1080p.trim()) ||
+                          undefined;
+                        return {
+                          ...ep,
+                          link480p: ep480,
+                          link720p: ep720,
+                          link1080p: ep1080,
+                        };
+                      })
+                    : [],
+                }))
+              : [],
             trailerUrl: trailerUrl || undefined,
             viewsCount: realViewsCount,
             createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
@@ -1077,6 +1131,18 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             artist: typeof data.artist === 'string' && data.artist.trim() ? data.artist.trim() : 'Unknown Artist',
             thumbnailUrl: typeof data.thumbnailUrl === 'string' ? data.thumbnailUrl : '',
             videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : '',
+            link480p:
+              (typeof data['480pLink'] === 'string' && data['480pLink'].trim()) ||
+              (typeof data.link480p === 'string' && data.link480p.trim()) ||
+              undefined,
+            link720p:
+              (typeof data['720pLink'] === 'string' && data['720pLink'].trim()) ||
+              (typeof data.link720p === 'string' && data.link720p.trim()) ||
+              undefined,
+            link1080p:
+              (typeof data['1080pLink'] === 'string' && data['1080pLink'].trim()) ||
+              (typeof data.link1080p === 'string' && data.link1080p.trim()) ||
+              undefined,
             backupVideoUrl:
               (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
               (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
@@ -1138,6 +1204,18 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             posterUrl: typeof data.posterUrl === 'string' ? data.posterUrl.trim() : '',
             backdropUrl: typeof data.backdropUrl === 'string' ? data.backdropUrl.trim() : '',
             videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl.trim() : '',
+            link480p:
+              (typeof data['480pLink'] === 'string' && data['480pLink'].trim()) ||
+              (typeof data.link480p === 'string' && data.link480p.trim()) ||
+              undefined,
+            link720p:
+              (typeof data['720pLink'] === 'string' && data['720pLink'].trim()) ||
+              (typeof data.link720p === 'string' && data.link720p.trim()) ||
+              undefined,
+            link1080p:
+              (typeof data['1080pLink'] === 'string' && data['1080pLink'].trim()) ||
+              (typeof data.link1080p === 'string' && data.link1080p.trim()) ||
+              undefined,
             backupVideoUrl:
               (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
               (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
@@ -2023,6 +2101,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       movieId: movie.id,
       title: movie.title,
       videoUrl: movie.videoUrl,
+      link480p: movie.link480p,
+      link720p: movie.link720p,
+      link1080p: movie.link1080p,
       backupVideoUrl: movie.backupVideoUrl,
       posterUrl: movie.posterUrl,
       backdropUrl: movie.backdropUrl,
@@ -2105,6 +2186,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       seasonNumber,
       episodeNumber: episode.episodeNumber,
       videoUrl: episode.videoUrl,
+      link480p: episode.link480p,
+      link720p: episode.link720p,
+      link1080p: episode.link1080p,
       backupVideoUrl: episode.backupVideoUrl,
       posterUrl: episode.thumbnailUrl || show.posterUrl,
       backdropUrl: show.backdropUrl,
@@ -2141,6 +2225,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       musicCategory: video.category,
       duration: video.duration,
       videoUrl: video.videoUrl,
+      link480p: video.link480p,
+      link720p: video.link720p,
+      link1080p: video.link1080p,
       backupVideoUrl: video.backupVideoUrl,
       posterUrl: video.thumbnailUrl,
       backdropUrl: video.thumbnailUrl,
@@ -2237,6 +2324,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       description: premiere.description,
       duration: premiere.duration,
       videoUrl: cleanUrl,
+      link480p: premiere.link480p,
+      link720p: premiere.link720p,
+      link1080p: premiere.link1080p,
       backupVideoUrl: premiere.backupVideoUrl,
       posterUrl: premiere.posterUrl,
       backdropUrl: premiere.backdropUrl || premiere.posterUrl,
@@ -2329,6 +2419,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         movieId: item.itemId,
         title: item.title,
         videoUrl: targetMovie?.videoUrl || item.videoUrl,
+        link480p: targetMovie?.link480p,
+        link720p: targetMovie?.link720p,
+        link1080p: targetMovie?.link1080p,
         backupVideoUrl: targetMovie?.backupVideoUrl,
         posterUrl: targetMovie?.posterUrl || item.thumbnailUrl,
         backdropUrl: targetMovie?.backdropUrl || item.backdropUrl,
@@ -2363,6 +2456,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         seasonNumber: item.seasonNumber,
         episodeNumber: item.episodeNumber,
         videoUrl: matchedEp?.videoUrl || item.videoUrl,
+        link480p: matchedEp?.link480p,
+        link720p: matchedEp?.link720p,
+        link1080p: matchedEp?.link1080p,
         backupVideoUrl: matchedEp?.backupVideoUrl,
         posterUrl: item.thumbnailUrl,
         backdropUrl: item.backdropUrl,
@@ -2929,6 +3025,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       posterUrl: movieData.posterUrl.trim(),
       backdropUrl: (movieData.backdropUrl || movieData.posterUrl).trim(),
       videoUrl: movieData.videoUrl.trim(),
+      link480p: (movieData.link480p || '').trim(),
+      link720p: (movieData.link720p || '').trim(),
+      link1080p: (movieData.link1080p || '').trim(),
       backupVideoUrl: (movieData.backupVideoUrl || '').trim(),
       trailerUrl: (movieData.trailerUrl || '').trim(),
       year: Number(movieData.year) || new Date().getFullYear(),
@@ -2986,6 +3085,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         posterUrl: updatedMovie.posterUrl.trim(),
         backdropUrl: (updatedMovie.backdropUrl || updatedMovie.posterUrl).trim(),
         videoUrl: updatedMovie.videoUrl.trim(),
+        link480p: (updatedMovie.link480p || '').trim(),
+        link720p: (updatedMovie.link720p || '').trim(),
+        link1080p: (updatedMovie.link1080p || '').trim(),
         backupVideoUrl: (updatedMovie.backupVideoUrl || '').trim(),
         trailerUrl: (updatedMovie.trailerUrl || '').trim(),
         year: Number(updatedMovie.year),
@@ -3038,6 +3140,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     artist: string;
     thumbnailUrl: string;
     videoUrl: string;
+    link480p?: string;
+    link720p?: string;
+    link1080p?: string;
     backupVideoUrl?: string;
     category: MusicCategory;
     duration: string;
@@ -3055,6 +3160,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       artist: videoData.artist.trim(),
       thumbnailUrl: videoData.thumbnailUrl.trim(),
       videoUrl: videoData.videoUrl.trim(),
+      link480p: (videoData.link480p || '').trim(),
+      link720p: (videoData.link720p || '').trim(),
+      link1080p: (videoData.link1080p || '').trim(),
       backupVideoUrl: (videoData.backupVideoUrl || '').trim(),
       category: videoData.category || 'Ugandan',
       duration: videoData.duration.trim() || '3:30',
@@ -3094,6 +3202,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         artist: updatedVideo.artist.trim(),
         thumbnailUrl: updatedVideo.thumbnailUrl.trim(),
         videoUrl: updatedVideo.videoUrl.trim(),
+        link480p: (updatedVideo.link480p || '').trim(),
+        link720p: (updatedVideo.link720p || '').trim(),
+        link1080p: (updatedVideo.link1080p || '').trim(),
         backupVideoUrl: (updatedVideo.backupVideoUrl || '').trim(),
         category: updatedVideo.category,
         duration: updatedVideo.duration.trim() || '3:30',
@@ -3136,6 +3247,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     posterUrl: string;
     backdropUrl?: string;
     videoUrl: string;
+    link480p?: string;
+    link720p?: string;
+    link1080p?: string;
     backupVideoUrl?: string;
     vjName?: string;
     genre?: string;
@@ -3159,6 +3273,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       posterUrl: premiereData.posterUrl.trim(),
       backdropUrl: (premiereData.backdropUrl || premiereData.posterUrl).trim(),
       videoUrl: premiereData.videoUrl.trim(),
+      link480p: (premiereData.link480p || '').trim(),
+      link720p: (premiereData.link720p || '').trim(),
+      link1080p: (premiereData.link1080p || '').trim(),
       backupVideoUrl: (premiereData.backupVideoUrl || '').trim(),
       vjName: (premiereData.vjName || '').trim(),
       genre: (premiereData.genre || 'Ugandan Hits').trim(),
@@ -3202,6 +3319,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         posterUrl: updatedPremiere.posterUrl.trim(),
         backdropUrl: (updatedPremiere.backdropUrl || updatedPremiere.posterUrl).trim(),
         videoUrl: updatedPremiere.videoUrl.trim(),
+        link480p: (updatedPremiere.link480p || '').trim(),
+        link720p: (updatedPremiere.link720p || '').trim(),
+        link1080p: (updatedPremiere.link1080p || '').trim(),
         backupVideoUrl: (updatedPremiere.backupVideoUrl || '').trim(),
         vjName: (updatedPremiere.vjName || '').trim(),
         genre: (updatedPremiere.genre || 'Ugandan Hits').trim(),
@@ -3247,6 +3367,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     episodeNumber: number;
     episodeTitle: string;
     videoUrl: string;
+    link480p?: string;
+    link720p?: string;
+    link1080p?: string;
     backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
@@ -3273,6 +3396,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       duration: params.duration || '42m',
       thumbnailUrl: params.posterUrl || '',
       videoUrl: params.videoUrl.trim(),
+      link480p: (params.link480p || '').trim() || undefined,
+      link720p: (params.link720p || '').trim() || undefined,
+      link1080p: (params.link1080p || '').trim() || undefined,
       backupVideoUrl: (params.backupVideoUrl || '').trim() || undefined,
       synopsis: params.synopsis || `Episode ${params.episodeNumber} of ${normalizedTitle}`,
       fileSizeMb: 240
@@ -4404,7 +4530,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       } else if (code === 'auth/operation-not-allowed') {
         message = 'Google Sign-In is not enabled in Firebase Auth Console yet. Please use Email/Phone & Password.';
       } else if (code === 'auth/unauthorized-domain') {
-        message = 'This domain is not authorized in Firebase Auth settings yet. Use Email/Phone & Password.';
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : 'moviekart-ug.quraishmino927.workers.dev';
+        message = `Domain (${host}) is not in Firebase Auth Authorized Domains yet. Add moviekart-ug.quraishmino927.workers.dev in Firebase Console, or sign in with Email/Phone & Password.`;
       } else if (error instanceof Error && error.message) {
         message = error.message;
       }
