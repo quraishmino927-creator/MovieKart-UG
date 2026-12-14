@@ -16,35 +16,13 @@ const UPSTREAM_TIMEOUT_MS = 8000;
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-const ALLOWED_ORIGINS = new Set([
-  'https://moviekart-ug.quraishmino927.workers.dev',
-  'https://moviekartug.netlify.app',
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://127.0.0.1:3000',
-]);
-
-function getCorsOrigin(req: Request): string {
-  const origin = req.headers.get('origin') || '';
-  if (
-    ALLOWED_ORIGINS.has(origin) ||
-    /^https:\/\/moviekart-ug(?:\.[a-z0-9-]+)?\.workers\.dev$/i.test(origin) ||
-    /^https:\/\/[a-z0-9-]+--moviekartug\.netlify\.app$/i.test(origin) ||
-    /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin)
-  ) {
-    return origin;
-  }
-  return 'https://moviekart-ug.quraishmino927.workers.dev';
-}
-
-function buildCorsHeaders(req: Request, extra: Record<string, string> = {}): Headers {
+function buildCorsHeaders(_req: Request, extra: Record<string, string> = {}): Headers {
   return new Headers({
-    'Access-Control-Allow-Origin': getCorsOrigin(req),
+    'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Range, If-Range',
+    'Access-Control-Allow-Headers': 'Range, Content-Type, If-Range',
     'Access-Control-Expose-Headers':
-      'Content-Length, Content-Type, Content-Disposition, Content-Range, Accept-Ranges',
-    Vary: 'Origin',
+      'Content-Range, Content-Length, Content-Type, Content-Disposition, Accept-Ranges',
     ...extra,
   });
 }

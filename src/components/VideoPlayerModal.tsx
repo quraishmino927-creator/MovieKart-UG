@@ -36,17 +36,30 @@ import {
   isHttpMixedContentUrl,
   buildHttpsVideoProxyUrl
 } from '../lib/offlineDownloads';
-import { probeStreamDiagnostics } from '../lib/mp4FastStart';
 
 type QualityMode = 'auto' | '480p' | '720p' | '1080p';
 type ActiveQuality = '480p' | '720p' | '1080p';
 
 const INITIAL_BUFFER_SECONDS = 0.5;
 const MAX_BUFFER_SECONDS = 3;
-const NO_DATA_TIMEOUT_MS = 5000;
 const SLOW_NETWORK_720P_SWITCH_MS = 8000;
 const AUTO_INITIAL_480P_MS = 10000;
 const SERVER_BUSY_AUTO_RETRY_MS = 3500;
+
+const getMediaErrorCodeName = (code?: number): string => {
+  switch (code) {
+    case 1:
+      return 'MEDIA_ERR_ABORTED';
+    case 2:
+      return 'MEDIA_ERR_NETWORK';
+    case 3:
+      return 'MEDIA_ERR_DECODE';
+    case 4:
+      return 'MEDIA_ERR_SRC_NOT_SUPPORTED';
+    default:
+      return 'MEDIA_ERR_UNKNOWN';
+  }
+};
 
 const QUALITY_OPTIONS: { value: QualityMode; label: string; hint: string }[] = [
   { value: 'auto', label: 'Auto (480p → HD)', hint: 'Starts on 480p for 10s, upgrades when stable' },
@@ -100,9 +113,7 @@ export const VideoPlayerModal: React.FC = () => {
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoUpgradeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stallDropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const noDataWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const serverRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeStreamKeyRef = useRef<string>('');
   const hasStreamStartedRef = useRef<boolean>(false);
   const stallCountRef = useRef<number>(0);
   const lastProgressTimeRef = useRef<number>(0);
@@ -110,7 +121,6 @@ export const VideoPlayerModal: React.FC = () => {
     bufferedEnd: 0,
     timeMs: 0,
   });
-  const probedContentLengthRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | 'center' }>({
     time: 0,
     side: 'center',
@@ -139,7 +149,7 @@ export const VideoPlayerModal: React.FC = () => {
   const [activeQuality, setActiveQuality] = useState<ActiveQuality>('720p');
   const [autoStartedAt, setAutoStartedAt] = useState<number>(0);
   const [usingBackupLink, setUsingBackupLink] = useState<boolean>(false);
-  const [forceDirectHttps, setForceDirectHttps] = useState<boolean>(false);
+  const [forceWorkerProxy, setForceWorkerProxy] = useState<boolean>(false);
   const [autoRetryCount, setAutoRetryCount] = useState<number>(0);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
@@ -202,7 +212,6 @@ export const VideoPlayerModal: React.FC = () => {
     stallCountRef.current = 0;
     lastProgressTimeRef.current = 0;
     speedSampleRef.current = { bufferedEnd: 0, timeMs: Date.now() };
-    probedContentLengthRef.current = null;
     setHasEnded(false);
     setHasStartedPlaying(false);
     setAutoPlayCountdown(null);
@@ -216,7 +225,7 @@ export const VideoPlayerModal: React.FC = () => {
     setActiveQuality('720p');
     setAutoStartedAt(0);
     setUsingBackupLink(false);
-    setForceDirectHttps(false);
+    setForceWorkerProxy(false);
     setAutoRetryCount(0);
     setReloadNonce(0);
     setCurrentTime(0);
@@ -415,24 +424,22 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(videoUrl) : '';
 
-  const isMixedContentHttp =
-    !checkingOfflineBlob &&
-    !isPlayingLocalOffline &&
-    !isStrictOfflinePlayback &&
-    !isYouTube &&
-    isHttpMixedContentUrl(videoUrl);
-
-  // Play ALL HTTPS links (Firebase, Google Drive, CDN MP4) DIRECTLY in <video> (NO Worker proxy).
-  // Only http:// links are routed via Worker Range/206 streaming passthrough unless forceDirectHttps bypassed Worker.
+  // Play ALL HTTPS links (Telegram bot / Firebase / R2) DIRECTLY in <video> (no Worker, no fetch, no blob).
+  // Use Worker proxy ONLY for http:// mixed-content links (or when direct HTTPS <video> errors and retries via Worker).
   const isHttpLink =
     !checkingOfflineBlob &&
     !isPlayingLocalOffline &&
     !isStrictOfflinePlayback &&
     !isYouTube &&
-    isHttpMixedContentUrl(videoUrl) &&
     /^http:\/\//i.test(videoUrl);
 
-  const shouldRouteViaHttpsProxy = isHttpLink && !forceDirectHttps;
+  const shouldRouteViaHttpsProxy =
+    Boolean(videoUrl) &&
+    !checkingOfflineBlob &&
+    !isPlayingLocalOffline &&
+    !isStrictOfflinePlayback &&
+    !isYouTube &&
+    (isHttpLink || forceWorkerProxy);
 
   const effectiveVideoSrc = (() => {
     if (localOfflineUrl) return localOfflineUrl;
@@ -442,8 +449,7 @@ export const VideoPlayerModal: React.FC = () => {
       const proxied = buildHttpsVideoProxyUrl(videoUrl);
       return reloadNonce > 0 ? `${proxied}&mk_r=${reloadNonce}` : proxied;
     }
-    const baseDirect = forceDirectHttps ? videoUrl.replace(/^http:\/\//i, 'https://') : videoUrl;
-    const directHttpsUrl = toDirectPlayableVideoUrl(baseDirect);
+    const directHttpsUrl = toDirectPlayableVideoUrl(videoUrl);
     if (reloadNonce > 0) {
       const sep = directHttpsUrl.includes('?') ? '&' : '?';
       return `${directHttpsUrl}${sep}mk_r=${reloadNonce}`;
@@ -451,8 +457,7 @@ export const VideoPlayerModal: React.FC = () => {
     return directHttpsUrl;
   })();
 
-  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${forceDirectHttps ? 'direct' : 'auto'}:${effectiveVideoSrc}:${reloadNonce}`;
-  activeStreamKeyRef.current = streamInstanceKey;
+  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${shouldRouteViaHttpsProxy ? 'worker' : 'direct'}:${effectiveVideoSrc}:${reloadNonce}`;
 
   // Switch cleanly to Backup Link (Legacy link) IN THE SAME PLAYER
   const switchToBackupLink = useCallback(
@@ -464,10 +469,9 @@ export const VideoPlayerModal: React.FC = () => {
       }
       hasStreamStartedRef.current = false;
       speedSampleRef.current = { bufferedEnd: 0, timeMs: Date.now() };
-      probedContentLengthRef.current = null;
       setHasStartedPlaying(false);
       setUsingBackupLink(true);
-      setForceDirectHttps(false);
+      setForceWorkerProxy(false);
       setPlaybackError('');
       setDebugStatus('Connecting');
       setDebugSpeedKbps(0);
@@ -509,158 +513,7 @@ export const VideoPlayerModal: React.FC = () => {
     scheduleHideControls();
   }, [scheduleHideControls]);
 
-  // Trigger a tiny 0-1 byte diagnostic probe when Admin debug line is visible (for status 200/206 + byte speed)
-  useEffect(() => {
-    if (
-      !isAdminAuthenticated ||
-      !item ||
-      !videoUrl ||
-      isYouTube ||
-      isPlayingLocalOffline ||
-      checkingOfflineBlob ||
-      missingOfflineBlob
-    ) {
-      return;
-    }
-    let cancelled = false;
-    setDebugStatus('Connecting');
-    const targetForProbe = forceDirectHttps ? videoUrl.replace(/^http:\/\//i, 'https://') : videoUrl;
-    probeStreamDiagnostics({
-      rawUrl: targetForProbe,
-      viaWorker: shouldRouteViaHttpsProxy,
-    }).then((diag) => {
-      if (cancelled) return;
-      if (diag.contentLength) {
-        probedContentLengthRef.current = diag.contentLength;
-      }
-      if (diag.ok) {
-        setDebugStatus(diag.statusLabel);
-      } else if (!diag.isCorsBlocked || !hasStreamStartedRef.current) {
-        // Note: direct <video> can play non-CORS servers fine; only show Error/CORS if <video> hasn't started
-        setDebugStatus((prev) =>
-          prev === '200/206' || prev === '200' || prev === '206' ? prev : diag.statusLabel
-        );
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    isAdminAuthenticated,
-    item?.id,
-    videoUrl,
-    shouldRouteViaHttpsProxy,
-    forceDirectHttps,
-    reloadNonce,
-    isYouTube,
-    isPlayingLocalOffline,
-    checkingOfflineBlob,
-    missingOfflineBlob,
-  ]);
-
-  // 5-second no-data watchdog: if video receives no data in 5s at 0:00, probe real HTTP status
-  // (Worker 522 / 404 / CORS blocked / Timeout) and auto-retry DIRECT https link bypassing Worker.
-  useEffect(() => {
-    if (noDataWatchdogRef.current) {
-      clearTimeout(noDataWatchdogRef.current);
-      noDataWatchdogRef.current = null;
-    }
-
-    if (
-      !item ||
-      !effectiveVideoSrc ||
-      isYouTube ||
-      isPlayingLocalOffline ||
-      checkingOfflineBlob ||
-      missingOfflineBlob ||
-      playbackError ||
-      hasEnded ||
-      hasStartedPlaying
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    noDataWatchdogRef.current = setTimeout(async () => {
-      if (cancelled || hasStreamStartedRef.current) return;
-      const vid = videoRef.current;
-      if (vid && (vid.readyState >= 2 || vid.currentTime > 0)) {
-        return;
-      }
-
-      const targetForProbe = forceDirectHttps ? videoUrl.replace(/^http:\/\//i, 'https://') : videoUrl;
-      const diag = await probeStreamDiagnostics({
-        rawUrl: targetForProbe,
-        viaWorker: shouldRouteViaHttpsProxy,
-      });
-      if (cancelled || hasStreamStartedRef.current) return;
-
-      if (diag.contentLength) {
-        probedContentLengthRef.current = diag.contentLength;
-      }
-
-      // If source actually responded 200/206 (e.g. non-FastStart MP4 seeking moov at end via Range),
-      // keep Range streaming alive without failing; 8s slow-network fallback will step down 720p -> 480p if needed.
-      if (diag.ok && vid && vid.networkState === HTMLMediaElement.NETWORK_LOADING) {
-        setDebugStatus(diag.statusLabel);
-        return;
-      }
-
-      const realReason = diag.ok
-        ? 'Timeout: stream stalled at 0:00 without playable video frames (check MP4 FastStart or CORS)'
-        : diag.reason;
-
-      setDebugStatus(diag.ok ? 'Timeout' : diag.statusLabel);
-
-      // 1) If currently routed through Worker, auto-retry with DIRECT https:// link bypassing Worker
-      if (shouldRouteViaHttpsProxy && !forceDirectHttps) {
-        setForceDirectHttps(true);
-        setIsBuffering(true);
-        showToast(`${diag.statusLabel} — retrying direct HTTPS (bypassing Worker)...`);
-        return;
-      }
-
-      // 2) If Backup Link exists and hasn't been tried yet, auto-switch inside same player
-      if (hasBackupLink && !usingBackupLink) {
-        switchToBackupLink(`Trying backup (${diag.statusLabel})...`);
-        return;
-      }
-
-      // 3) Show real error inside player
-      setIsBuffering(false);
-      setIsPlaying(false);
-      setControlsVisible(true);
-      setPlaybackError(realReason);
-    }, NO_DATA_TIMEOUT_MS);
-
-    return () => {
-      cancelled = true;
-      if (noDataWatchdogRef.current) {
-        clearTimeout(noDataWatchdogRef.current);
-        noDataWatchdogRef.current = null;
-      }
-    };
-  }, [
-    item?.id,
-    effectiveVideoSrc,
-    videoUrl,
-    shouldRouteViaHttpsProxy,
-    forceDirectHttps,
-    usingBackupLink,
-    hasBackupLink,
-    reloadNonce,
-    isYouTube,
-    isPlayingLocalOffline,
-    checkingOfflineBlob,
-    missingOfflineBlob,
-    playbackError,
-    hasEnded,
-    hasStartedPlaying,
-    switchToBackupLink,
-    showToast,
-  ]);
-
-  // Gentle automatic in-player retry when error screen is visible (first time)
+  // Gentle automatic in-player retry of the same quality when error screen is visible (first time, no page reload)
   useEffect(() => {
     if (serverRetryTimerRef.current) {
       clearTimeout(serverRetryTimerRef.current);
@@ -678,7 +531,6 @@ export const VideoPlayerModal: React.FC = () => {
       setAutoRetryCount((c) => c + 1);
       setPlaybackError('');
       setDebugStatus('Connecting');
-      setUsingBackupLink(false);
       setIsBuffering(true);
       setShowSlowNetworkPrompt(false);
       setReloadNonce((n) => n + 1);
@@ -799,7 +651,7 @@ export const VideoPlayerModal: React.FC = () => {
       }
       setQualityMode('480p');
       setActiveQuality('480p');
-      setForceDirectHttps(false);
+      setForceWorkerProxy(false);
       setShowSlowNetworkPrompt(false);
       setSlowSwitchNotice('Slow network, switched to 480p');
       showToast('Slow network, switched to 480p');
@@ -1113,7 +965,7 @@ export const VideoPlayerModal: React.FC = () => {
     }
 
     setUsingBackupLink(false);
-    setForceDirectHttps(false);
+    setForceWorkerProxy(false);
     setPlaybackError('');
     setDebugStatus('Connecting');
     setQualityMode(mode);
@@ -1147,13 +999,13 @@ export const VideoPlayerModal: React.FC = () => {
     setDebugStatus('Connecting');
     setDebugSpeedKbps(0);
     setUsingBackupLink(false);
-    setForceDirectHttps(false);
+    setForceWorkerProxy(false);
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
     setReloadNonce((n) => n + 1);
   };
 
-  const handleRetryDirectBypass = () => {
+  const handleRetryViaWorker = () => {
     const vid = videoRef.current;
     if (vid && vid.currentTime > 0) {
       pendingResumeTimeRef.current = vid.currentTime;
@@ -1162,11 +1014,11 @@ export const VideoPlayerModal: React.FC = () => {
     setHasStartedPlaying(false);
     setPlaybackError('');
     setDebugStatus('Connecting');
-    setForceDirectHttps(true);
+    setForceWorkerProxy(true);
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
     setReloadNonce((n) => n + 1);
-    showToast('Bypassing Worker — retrying direct HTTPS link...');
+    showToast('Retrying via MovieKart Worker...');
   };
 
   const handleTryBackupAction = () => {
@@ -1314,26 +1166,21 @@ export const VideoPlayerModal: React.FC = () => {
 
       const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration;
 
-      // Measure real streaming speed (KB/s) from buffered growth
+      // Estimate streaming speed (KB/s) from native <video> buffered range growth (zero fetch)
       const nowMs = Date.now();
       const prevSample = speedSampleRef.current;
       if (activeEnd > prevSample.bufferedEnd + 0.05 && nowMs > prevSample.timeMs + 150) {
         const deltaSec = activeEnd - prevSample.bufferedEnd;
         const elapsedSec = Math.max(0.15, (nowMs - prevSample.timeMs) / 1000);
-        let bytesPerSec = 0;
-        if (probedContentLengthRef.current && dur > 0) {
-          bytesPerSec = ((deltaSec / dur) * probedContentLengthRef.current) / elapsedSec;
-        } else {
-          const estBitrateKbps =
-            activeQuality === '480p' ? 950 : activeQuality === '1080p' ? 4500 : 2200;
-          bytesPerSec = (estBitrateKbps * 125 * deltaSec) / elapsedSec;
-        }
+        const estBitrateKbps =
+          activeQuality === '480p' ? 950 : activeQuality === '1080p' ? 4500 : 2200;
+        const bytesPerSec = (estBitrateKbps * 125 * deltaSec) / elapsedSec;
         const instantKbps = Math.max(1, Math.round(bytesPerSec / 1024));
         setDebugSpeedKbps((prev) => (prev > 0 ? Math.round(prev * 0.4 + instantKbps * 0.6) : instantKbps));
         speedSampleRef.current = { bufferedEnd: activeEnd, timeMs: nowMs };
       }
 
-      // Start playing immediately once 0.5s of video arrives (never wait for 30s)
+      // Start playing immediately once 0.5s of video arrives
       const readyToStart =
         ahead >= INITIAL_BUFFER_SECONDS ||
         vid.readyState >= 2 ||
@@ -1342,13 +1189,13 @@ export const VideoPlayerModal: React.FC = () => {
         if (!hasStartedPlaying) {
           hasStreamStartedRef.current = true;
           setIsBuffering(false);
-          setDebugStatus((prev) => (prev === 'Connecting' || prev === 'CORS blocked' ? '200/206' : prev));
+          setDebugStatus('200/206');
           if (vid.paused) {
             vid.play().catch(() => {});
           }
         } else if (isBuffering && (ahead >= INITIAL_BUFFER_SECONDS || vid.readyState >= 3)) {
           setIsBuffering(false);
-          setDebugStatus((prev) => (prev === 'Connecting' || prev === 'CORS blocked' ? '200/206' : prev));
+          setDebugStatus('200/206');
         }
       }
     } catch {
@@ -1406,10 +1253,10 @@ export const VideoPlayerModal: React.FC = () => {
   const debugSourceLabel = isPlayingLocalOffline
     ? 'Offline'
     : shouldRouteViaHttpsProxy
-      ? 'Worker'
-      : forceDirectHttps
-        ? 'Direct (HTTPS Bypass)'
-        : 'Direct';
+      ? forceWorkerProxy
+        ? 'Worker (Fallback)'
+        : 'Worker'
+      : 'Direct';
 
   const isLandscapeSmallPhone = isMobileViewport && viewport.width > viewport.height && viewport.height < 520;
   const showBelowPlayerPanel = !isFullscreen && !forcedLandscape && !isLandscapeSmallPhone;
@@ -1579,15 +1426,16 @@ export const VideoPlayerModal: React.FC = () => {
           </>
         ) : (
           <>
-            {/* Native HTML5 <video> — preload="auto" Range streaming, direct HTTPS, 0.5s start (max 3s buffer) */}
+            {/* Native HTML5 <video> — preload="metadata" playsInline, direct HTTPS (no fetch, no blob), Worker only for http:// or fallback */}
             <video
               key={streamInstanceKey}
               ref={videoRef}
               src={effectiveVideoSrc}
+              crossOrigin={shouldRouteViaHttpsProxy ? 'anonymous' : undefined}
               poster={item.backdropUrl || item.posterUrl}
               autoPlay
               playsInline
-              preload="auto"
+              preload="metadata"
               controls={false}
               controlsList="nodownload"
               onLoadStart={() => {
@@ -1595,9 +1443,11 @@ export const VideoPlayerModal: React.FC = () => {
                 setHasStartedPlaying(false);
                 setIsBuffering(true);
                 setPlaybackError('');
+                setDebugStatus('Connecting');
               }}
               onLoadedData={() => {
                 hasStreamStartedRef.current = true;
+                setDebugStatus('200/206');
                 const vid = videoRef.current;
                 if (vid) {
                   syncBufferedState(vid);
@@ -1609,6 +1459,7 @@ export const VideoPlayerModal: React.FC = () => {
                   syncBufferedState(vid);
                   if (vid.readyState >= 2) {
                     hasStreamStartedRef.current = true;
+                    setDebugStatus('200/206');
                   }
                 }
               }}
@@ -1631,9 +1482,7 @@ export const VideoPlayerModal: React.FC = () => {
                 hasStreamStartedRef.current = true;
                 setIsBuffering(false);
                 setShowSlowNetworkPrompt(false);
-                setDebugStatus((prev) =>
-                  prev === 'Connecting' || prev === 'CORS blocked' || prev === 'Timeout' ? '200/206' : prev
-                );
+                setDebugStatus('200/206');
                 const vid = videoRef.current;
                 if (vid) {
                   syncBufferedState(vid);
@@ -1649,9 +1498,7 @@ export const VideoPlayerModal: React.FC = () => {
                 setIsBuffering(false);
                 setShowSlowNetworkPrompt(false);
                 setPlaybackError('');
-                setDebugStatus((prev) =>
-                  prev === 'Connecting' || prev === 'CORS blocked' || prev === 'Timeout' ? '200/206' : prev
-                );
+                setDebugStatus('200/206');
               }}
               onPause={() => {
                 setIsPlaying(false);
@@ -1660,6 +1507,7 @@ export const VideoPlayerModal: React.FC = () => {
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={() => {
                 hasStreamStartedRef.current = true;
+                setDebugStatus('200/206');
                 handleLoadedMetadata();
               }}
               onEnded={() => {
@@ -1668,56 +1516,28 @@ export const VideoPlayerModal: React.FC = () => {
                 setControlsVisible(true);
               }}
               onError={() => {
-                const errStreamKey = streamInstanceKey;
-                const mediaErrCode = videoRef.current?.error?.code;
-                const targetUrl = forceDirectHttps ? videoUrl.replace(/^http:\/\//i, 'https://') : videoUrl;
-                const wasViaWorker = shouldRouteViaHttpsProxy;
+                const errCodeName = getMediaErrorCodeName(videoRef.current?.error?.code);
+                setDebugStatus(errCodeName);
 
-                probeStreamDiagnostics({
-                  rawUrl: targetUrl,
-                  viaWorker: wasViaWorker,
-                }).then((diag) => {
-                  if (activeStreamKeyRef.current !== errStreamKey) return;
-                  if (diag.contentLength) {
-                    probedContentLengthRef.current = diag.contentLength;
-                  }
+                // 1) If playing Direct HTTPS and <video> errored, auto-retry via Worker inside same player
+                if (!shouldRouteViaHttpsProxy && !forceWorkerProxy && !isHttpLink) {
+                  setForceWorkerProxy(true);
+                  setIsBuffering(true);
+                  showToast(`${errCodeName} — retrying via Worker...`);
+                  return;
+                }
 
-                  const codeDisplay = diag.httpStatus ?? 'Error';
-                  const statusLabel = !diag.ok
-                    ? diag.statusLabel
-                    : mediaErrCode === 4
-                      ? `Format/CORS (${codeDisplay})`
-                      : `Error ${codeDisplay}`;
-                  const realReason = !diag.ok
-                    ? diag.reason
-                    : mediaErrCode === 4
-                      ? `Format unsupported or CORS blocked (HTTP ${codeDisplay})`
-                      : mediaErrCode === 2
-                        ? `Network connection dropped (HTTP ${codeDisplay})`
-                        : `Playback failed (Code ${mediaErrCode || 'unknown'}, HTTP ${codeDisplay})`;
+                // 2) Auto-switch to Backup Link inside same player if available
+                if (!usingBackupLink && hasBackupLink) {
+                  switchToBackupLink(`${errCodeName} — trying backup...`);
+                  return;
+                }
 
-                  setDebugStatus(statusLabel);
-
-                  // 1) Auto-retry DIRECT https:// link bypassing Worker if Worker failed
-                  if (wasViaWorker && !forceDirectHttps) {
-                    setForceDirectHttps(true);
-                    setIsBuffering(true);
-                    showToast(`${statusLabel} — retrying direct HTTPS (bypassing Worker)...`);
-                    return;
-                  }
-
-                  // 2) Auto-switch to Backup Link inside same player if available
-                  if (!usingBackupLink && hasBackupLink) {
-                    switchToBackupLink(`Trying backup (${statusLabel})...`);
-                    return;
-                  }
-
-                  // 3) Show REAL HTTP error inside player
-                  setIsBuffering(false);
-                  setIsPlaying(false);
-                  setControlsVisible(true);
-                  setPlaybackError(realReason);
-                });
+                // 3) Show real browser MediaError code inside MovieKart (never fake "CORS blocked")
+                setIsBuffering(false);
+                setIsPlaying(false);
+                setControlsVisible(true);
+                setPlaybackError(errCodeName);
               }}
               className="w-full h-full object-contain bg-black"
             />
@@ -1777,7 +1597,7 @@ export const VideoPlayerModal: React.FC = () => {
               </div>
             )}
 
-            {/* In-Player Real Error / Retry UI — ZERO external links */}
+            {/* In-Player Real Browser Error / Same-Quality Retry UI — ZERO external links */}
             {playbackError && (
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -1787,11 +1607,11 @@ export const VideoPlayerModal: React.FC = () => {
                 <h3 className="text-sm sm:text-base font-extrabold text-white mb-1">
                   Stream Error
                 </h3>
-                <p className="text-xs sm:text-sm font-semibold text-red-300 max-w-md mb-1.5">
+                <p className="text-xs sm:text-sm font-mono font-bold text-red-300 max-w-md mb-1.5">
                   {playbackError}
                 </p>
                 <p className="text-[11px] text-gray-400 max-w-xs mb-4">
-                  Source: {debugSourceLabel} ({activeQuality}) · Tap Retry or switch quality inside MovieKart.
+                  Source: {debugSourceLabel} ({activeQuality}) · Tap Retry to reload {activeQuality} inside MovieKart.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
@@ -1800,16 +1620,16 @@ export const VideoPlayerModal: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-lg shadow-red-950/50 cursor-pointer"
                   >
                     <RefreshCw className="w-4 h-4" />
-                    <span>Retry</span>
+                    <span>Retry ({activeQuality})</span>
                   </button>
 
-                  {isHttpLink && !forceDirectHttps && (
+                  {!shouldRouteViaHttpsProxy && !isHttpLink && (
                     <button
                       type="button"
-                      onClick={handleRetryDirectBypass}
+                      onClick={handleRetryViaWorker}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-bold cursor-pointer"
                     >
-                      <span>Direct HTTPS</span>
+                      <span>Try via Worker</span>
                     </button>
                   )}
 
