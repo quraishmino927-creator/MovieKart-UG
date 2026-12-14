@@ -428,7 +428,7 @@ export const VideoPlayerModal: React.FC = () => {
     return directHttpsUrl;
   })();
 
-  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${reloadNonce}`;
+  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${effectiveVideoSrc}:${reloadNonce}`;
 
   // Switch cleanly to Backup Link (Legacy link) IN THE SAME PLAYER
   const switchToBackupLink = useCallback(
@@ -1835,18 +1835,34 @@ export const VideoPlayerModal: React.FC = () => {
                       {(['auto', '480p', '720p', '1080p'] as QualityMode[]).map((q) => {
                         const active = qualityMode === q;
                         const label = q === 'auto' ? (active ? `Auto·${activeQuality}` : 'Auto') : q;
+                        const hasDedicatedLink =
+                          q === 'auto'
+                            ? Boolean(url480p || url720p || url1080p)
+                            : hasSeparateQualityUrl(q);
                         return (
                           <button
                             key={q}
                             type="button"
                             onClick={() => handleQualitySelect(q)}
-                            className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-extrabold transition-colors cursor-pointer ${
+                            title={
+                              hasDedicatedLink
+                                ? `Stream ${q.toUpperCase()} dedicated link`
+                                : `Stream default link (${q})`
+                            }
+                            className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-extrabold transition-colors cursor-pointer inline-flex items-center gap-1 ${
                               active
                                 ? 'bg-[#E50914] text-white shadow'
                                 : 'text-gray-200 hover:bg-white/10'
                             }`}
                           >
-                            {label}
+                            <span>{label}</span>
+                            {hasDedicatedLink && q !== 'auto' && (
+                              <span
+                                className={`w-1 h-1 rounded-full ${
+                                  active ? 'bg-white' : 'bg-emerald-400'
+                                }`}
+                              />
+                            )}
                           </button>
                         );
                       })}

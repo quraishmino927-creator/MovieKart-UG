@@ -24,8 +24,8 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
-          navigateFallback: '/index.html',
+          globPatterns: ['**/*.{ico,png,jpg,jpeg,svg,woff,woff2}'],
+          navigateFallback: null,
           navigateFallbackDenylist: [/^\/api\//, /^\/\.netlify\/functions\//],
           runtimeCaching: [
             {

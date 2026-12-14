@@ -36,8 +36,20 @@ if (typeof document !== 'undefined') {
   }
 }
 
-registerSW({
+let reloadedForNewSw = false;
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadedForNewSw) return;
+    reloadedForNewSw = true;
+    window.location.reload();
+  });
+}
+
+const updateSW = registerSW({
   immediate: true,
+  onNeedRefresh() {
+    void updateSW(true);
+  },
 });
 
 createRoot(document.getElementById('root')!).render(<App />);
