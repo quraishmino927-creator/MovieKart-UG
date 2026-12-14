@@ -533,7 +533,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   // Debounced remote MP4 FastStart checks when pasting URLs in Admin Panel
   useEffect(() => {
     if (!isAddMovieModalOpen || addContentType !== 'movie' || videoUploading) return;
-    const url = movieForm.videoUrl.trim();
+    const url =
+      movieForm.videoUrl.trim() ||
+      movieForm.link720p.trim() ||
+      movieForm.link480p.trim() ||
+      movieForm.link1080p.trim();
     if (!url || !/^https?:\/\//i.test(url)) {
       setMovieFastStart(null);
       return;
@@ -558,12 +562,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [movieForm.videoUrl, isAddMovieModalOpen, addContentType, videoUploading]);
+  }, [
+    movieForm.videoUrl,
+    movieForm.link720p,
+    movieForm.link480p,
+    movieForm.link1080p,
+    isAddMovieModalOpen,
+    addContentType,
+    videoUploading,
+  ]);
 
   useEffect(() => {
     const isTvModalActive = isAddTVShowModalOpen || (isAddMovieModalOpen && addContentType === 'tv');
     if (!isTvModalActive || tvVideoUploading) return;
-    const url = tvShowForm.videoUrl.trim();
+    const url =
+      tvShowForm.videoUrl.trim() ||
+      tvShowForm.link720p.trim() ||
+      tvShowForm.link480p.trim() ||
+      tvShowForm.link1080p.trim();
     if (!url || !/^https?:\/\//i.test(url)) {
       setTvFastStart(null);
       return;
@@ -588,11 +604,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [tvShowForm.videoUrl, isAddTVShowModalOpen, isAddMovieModalOpen, addContentType, tvVideoUploading]);
+  }, [
+    tvShowForm.videoUrl,
+    tvShowForm.link720p,
+    tvShowForm.link480p,
+    tvShowForm.link1080p,
+    isAddTVShowModalOpen,
+    isAddMovieModalOpen,
+    addContentType,
+    tvVideoUploading,
+  ]);
 
   useEffect(() => {
     if (!isAddMovieModalOpen || addContentType !== 'music' || musicVideoUploading) return;
-    const url = musicForm.videoUrl.trim();
+    const url =
+      musicForm.videoUrl.trim() ||
+      musicForm.link720p.trim() ||
+      musicForm.link480p.trim() ||
+      musicForm.link1080p.trim();
     if (!url || !/^https?:\/\//i.test(url)) {
       setMusicFastStart(null);
       return;
@@ -617,11 +646,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [musicForm.videoUrl, isAddMovieModalOpen, addContentType, musicVideoUploading]);
+  }, [
+    musicForm.videoUrl,
+    musicForm.link720p,
+    musicForm.link480p,
+    musicForm.link1080p,
+    isAddMovieModalOpen,
+    addContentType,
+    musicVideoUploading,
+  ]);
 
   useEffect(() => {
     if (!isPremiereModalOpen || premiereVideoUploading) return;
-    const url = premiereForm.videoUrl.trim();
+    const url =
+      premiereForm.videoUrl.trim() ||
+      premiereForm.link720p.trim() ||
+      premiereForm.link480p.trim() ||
+      premiereForm.link1080p.trim();
     if (!url || !/^https?:\/\//i.test(url)) {
       setPremiereFastStart(null);
       return;
@@ -646,7 +687,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [premiereForm.videoUrl, isPremiereModalOpen, premiereVideoUploading]);
+  }, [
+    premiereForm.videoUrl,
+    premiereForm.link720p,
+    premiereForm.link480p,
+    premiereForm.link1080p,
+    isPremiereModalOpen,
+    premiereVideoUploading,
+  ]);
 
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

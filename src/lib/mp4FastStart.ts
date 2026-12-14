@@ -184,8 +184,8 @@ export async function checkLocalVideoFileFastStart(file: File): Promise<Mp4FastS
 }
 
 /**
- * Checks remote MP4 URL for FastStart (moov before mdat) using a tiny 64KB Range request
- * via /api/video-proxy?url=...&faststart=1.
+ * Checks remote MP4 URL for FastStart (moov before mdat) using a tiny 64KB Range request.
+ * For HTTPS links, tries direct CORS Range first before falling back to /api/video-proxy?faststart=1.
  */
 export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastStartResult> {
   const trimmed = (rawUrl || '').trim();
@@ -194,6 +194,50 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
   }
   if (isYouTubeUrl(trimmed) || extractGoogleDriveFileId(trimmed)) {
     return { status: 'not_mp4', isMp4: false, isFastStart: true, moovPosition: 'unknown' };
+  }
+
+  // Try direct 64KB Range check on HTTPS links first (no Worker needed if CORS allows)
+  if (/^https:\/\//i.test(trimmed)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const directRes = await fetch(trimmed, {
+        method: 'GET',
+        mode: 'cors',
+        headers: { Range: 'bytes=0-65535' },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (directRes.ok || directRes.status === 206) {
+        const buf = new Uint8Array(await directRes.arrayBuffer());
+        const parsed = inspectMp4BoxHeaderBytes(buf.subarray(0, 65536));
+        const cr = directRes.headers.get('content-range') || '';
+        const crMatch = cr.match(/\/(\d+)\s*$/);
+        const totalBytes = crMatch?.[1] ? Number(crMatch[1]) : null;
+        if (parsed.isMp4 && parsed.moovPosition === 'end') {
+          return {
+            status: 'slow_moov_end',
+            isMp4: true,
+            isFastStart: false,
+            moovPosition: 'end',
+            warning: 'This MP4 will load slow - re-export with FastStart / Web Optimized',
+            totalBytes,
+          };
+        }
+        if (parsed.isMp4 && parsed.moovPosition === 'start') {
+          return {
+            status: 'faststart',
+            isMp4: true,
+            isFastStart: true,
+            moovPosition: 'start',
+            totalBytes,
+          };
+        }
+      }
+    } catch {
+      clearTimeout(timer);
+    }
   }
 
   try {
@@ -237,6 +281,167 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
     };
   } catch {
     return { status: 'unknown', isMp4: false, isFastStart: true, moovPosition: 'unknown' };
+  }
+}
+
+export interface StreamProbeDiagnostics {
+  ok: boolean;
+  httpStatus: number | null;
+  statusLabel: string;
+  reason: string;
+  contentLength: number | null;
+  isCorsBlocked?: boolean;
+  isTimeout?: boolean;
+}
+
+/**
+ * Tiny 0-1 byte diagnostic probe used ONLY on error/5s-stall or Admin status bar
+ * to surface the real HTTP status (200 / 206 / Worker 522 / 404 / CORS blocked / Timeout)
+ * without downloading the file.
+ */
+export async function probeStreamDiagnostics(params: {
+  rawUrl: string;
+  viaWorker: boolean;
+}): Promise<StreamProbeDiagnostics> {
+  const trimmed = (params.rawUrl || '').trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      httpStatus: null,
+      statusLabel: 'Error',
+      reason: 'Missing video stream URL',
+      contentLength: null,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+
+  if (params.viaWorker) {
+    try {
+      const res = await fetch(
+        `/api/video-proxy?url=${encodeURIComponent(trimmed)}&probe=1`,
+        { cache: 'no-store', signal: controller.signal }
+      );
+      clearTimeout(timer);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        const upstreamStatus = typeof data.status === 'number' ? data.status : res.status;
+        const parsedLen = data.contentLength ? Number(data.contentLength) : null;
+        return {
+          ok: true,
+          httpStatus: upstreamStatus,
+          statusLabel: String(upstreamStatus),
+          reason: `Worker ${upstreamStatus} OK`,
+          contentLength: parsedLen && Number.isFinite(parsedLen) ? parsedLen : null,
+        };
+      }
+      const errStatus = typeof data?.status === 'number' ? data.status : res.status;
+      return {
+        ok: false,
+        httpStatus: errStatus,
+        statusLabel: `Worker ${errStatus} Error`,
+        reason:
+          typeof data?.error === 'string' && data.error.trim()
+            ? `Worker ${errStatus}: ${data.error}`
+            : `Worker HTTP ${errStatus}`,
+        contentLength: null,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      return {
+        ok: false,
+        httpStatus: isTimeout ? 504 : null,
+        statusLabel: isTimeout ? 'Worker Timeout' : 'Worker Error',
+        reason: isTimeout
+          ? 'Worker Timeout (no response in 4s)'
+          : 'Worker unreachable or blocked',
+        contentLength: null,
+        isTimeout,
+      };
+    }
+  }
+
+  // Direct HTTPS probe (1-byte Range)
+  try {
+    const res = await fetch(trimmed, {
+      method: 'GET',
+      mode: 'cors',
+      headers: { Range: 'bytes=0-0' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    const cr = res.headers.get('content-range') || '';
+    const crMatch = cr.match(/\/(\d+)\s*$/);
+    const cl = res.headers.get('content-length');
+    const totalLen = crMatch?.[1]
+      ? Number(crMatch[1])
+      : cl && res.status === 200
+        ? Number(cl)
+        : null;
+
+    if (res.ok || res.status === 206) {
+      return {
+        ok: true,
+        httpStatus: res.status,
+        statusLabel: String(res.status),
+        reason: `HTTP ${res.status} OK`,
+        contentLength: totalLen && Number.isFinite(totalLen) ? totalLen : null,
+      };
+    }
+
+    return {
+      ok: false,
+      httpStatus: res.status,
+      statusLabel: `${res.status} Error`,
+      reason: `HTTP ${res.status} from video source`,
+      contentLength: null,
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        httpStatus: 504,
+        statusLabel: 'Timeout',
+        reason: 'Timeout (source did not respond in 4s)',
+        contentLength: null,
+        isTimeout: true,
+      };
+    }
+
+    // Distinguish CORS blocked vs dead/unreachable
+    const ncController = new AbortController();
+    const ncTimer = setTimeout(() => ncController.abort(), 2500);
+    try {
+      await fetch(trimmed, {
+        method: 'HEAD',
+        mode: 'no-cors',
+        cache: 'no-store',
+        signal: ncController.signal,
+      });
+      clearTimeout(ncTimer);
+      return {
+        ok: false,
+        httpStatus: null,
+        statusLabel: 'CORS blocked',
+        reason: 'CORS blocked by video host (or non-CORS server)',
+        contentLength: null,
+        isCorsBlocked: true,
+      };
+    } catch {
+      clearTimeout(ncTimer);
+      return {
+        ok: false,
+        httpStatus: null,
+        statusLabel: 'Error',
+        reason: 'Source unreachable or connection refused',
+        contentLength: null,
+      };
+    }
   }
 }
 
