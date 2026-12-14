@@ -57,6 +57,7 @@ export interface MusicVideo {
   artist: string;
   thumbnailUrl: string;
   videoUrl: string;
+  backupVideoUrl?: string;
   category: MusicCategory;
   duration: string;
   viewsCount: number;
@@ -77,6 +78,7 @@ export interface Premiere {
   posterUrl: string;
   backdropUrl?: string;
   videoUrl: string;
+  backupVideoUrl?: string;
   vjName?: string;
   genre?: string;
   duration?: string;
@@ -147,6 +149,7 @@ export interface Movie {
   director: string;
   cast: string[];
   videoUrl: string;
+  backupVideoUrl?: string;
   trailerUrl?: string;
   fileSizeMb: number;
   isTrending?: boolean;
@@ -171,6 +174,7 @@ export interface Episode {
   duration: string;
   thumbnailUrl: string;
   videoUrl: string;
+  backupVideoUrl?: string;
   synopsis: string;
   fileSizeMb: number;
 }
@@ -231,6 +235,7 @@ export interface PlayableItem {
   seasonNumber?: number;
   episodeNumber?: number;
   videoUrl: string;
+  backupVideoUrl?: string;
   posterUrl: string;
   backdropUrl?: string;
   year?: number;

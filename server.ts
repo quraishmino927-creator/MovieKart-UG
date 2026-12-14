@@ -8,6 +8,7 @@ import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import express from 'express';
 import type { Request, Response } from 'express';
 import driveDownloadHandler from './netlify/functions/drive-download.mts';
+import videoProxyHandler from './netlify/functions/video-proxy.mts';
 
 type ResolvedMode = 'live' | 'latest_video' | 'video' | 'playlist_fallback';
 
@@ -421,7 +422,10 @@ function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-async function validatePublicVideoUrl(rawUrl: string): Promise<URL> {
+async function validatePublicVideoUrl(
+  rawUrl: string,
+  options: { allowHttp?: boolean } = {}
+): Promise<URL> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -429,8 +433,14 @@ async function validatePublicVideoUrl(rawUrl: string): Promise<URL> {
     throw new Error('Invalid video URL');
   }
 
-  if (parsed.protocol !== 'https:') {
-    throw new Error('Only HTTPS video URLs are supported for offline download');
+  const isHttps = parsed.protocol === 'https:';
+  const isHttp = parsed.protocol === 'http:';
+  if (!isHttps && !(options.allowHttp && isHttp)) {
+    throw new Error(
+      options.allowHttp
+        ? 'Only HTTP or HTTPS video URLs are supported'
+        : 'Only HTTPS video URLs are supported for offline download'
+    );
   }
   if (parsed.username || parsed.password) {
     throw new Error('URLs containing embedded credentials are not allowed');
@@ -586,6 +596,72 @@ async function startServer() {
       if (!res.headersSent) {
         res.status(502).json({
           error: error instanceof Error ? error.message : 'Drive download proxy error',
+        });
+      }
+    }
+  });
+
+  app.all('/.netlify/functions/video-proxy', async (req: Request, res: Response) => {
+    try {
+      if (req.method !== 'OPTIONS') {
+        const targetUrl = typeof req.query.url === 'string' ? req.query.url : '';
+        if (!targetUrl) {
+          res.status(400).json({ ok: false, error: 'Missing url parameter' });
+          return;
+        }
+        try {
+          await validatePublicVideoUrl(targetUrl, { allowHttp: true });
+        } catch (err) {
+          res.status(400).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Blocked video URL',
+          });
+          return;
+        }
+      }
+
+      const fullUrl = `http://${req.headers.host || 'localhost:3000'}${req.originalUrl}`;
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers.set(key, value);
+        else if (Array.isArray(value)) headers.set(key, value.join(', '));
+      }
+
+      const webReq = new globalThis.Request(fullUrl, {
+        method: req.method,
+        headers,
+      });
+
+      const webRes = await videoProxyHandler(webReq);
+      res.status(webRes.status);
+      webRes.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+
+      if (!webRes.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(webRes.body as unknown as NodeWebReadableStream);
+      req.on('close', () => {
+        if (!res.writableEnded) {
+          nodeStream.destroy();
+        }
+      });
+      nodeStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).json({ ok: false, error: 'Proxied video stream closed unexpectedly' });
+        } else {
+          res.end();
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (error) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Video proxy error',
         });
       }
     }

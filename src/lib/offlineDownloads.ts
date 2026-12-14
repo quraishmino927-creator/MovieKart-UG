@@ -149,6 +149,29 @@ export function buildNetlifyDriveDownloadUrl(fileId: string): string {
   return `/.netlify/functions/drive-download?fileId=${encodeURIComponent(fileId)}`;
 }
 
+export function isSafeExternalHttpUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function isHttpMixedContentUrl(rawUrl: string): boolean {
+  return /^http:\/\//i.test((rawUrl || '').trim());
+}
+
+export function buildHttpsVideoProxyUrl(
+  rawUrl: string,
+  options: { probe?: boolean } = {}
+): string {
+  const base = `/.netlify/functions/video-proxy?url=${encodeURIComponent(rawUrl.trim())}`;
+  return options.probe ? `${base}&probe=1` : base;
+}
+
 export function measureWebLocalStorageBytes(): number {
   if (typeof window === 'undefined' || !window.localStorage) return 0;
   try {
@@ -494,7 +517,23 @@ async function fetchVideoStreamForOffline(
     return res;
   }
 
-  // 2. Non-Drive direct MP4 / Firebase Storage URL -> try direct fetch first, then proxy fallback
+  // 2. Non-Drive HTTP/HTTPS direct MP4 / Telegram / Firebase URL -> proxy HTTP links over HTTPS automatically
+  if (isHttpMixedContentUrl(trimmed)) {
+    const proxyRes = await fetch(buildHttpsVideoProxyUrl(trimmed), {
+      method: 'GET',
+      signal,
+      cache: 'no-store',
+    });
+    if (!proxyRes.ok) {
+      throw new Error(await parseErrorResponse(proxyRes));
+    }
+    const ct = (proxyRes.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html') || ct.includes('application/json')) {
+      throw new Error('Video link did not return a playable video file.');
+    }
+    return proxyRes;
+  }
+
   const tryDirect = async () => {
     const res = await fetch(trimmed, { method: 'GET', signal, cache: 'no-store' });
     if (!res.ok) {

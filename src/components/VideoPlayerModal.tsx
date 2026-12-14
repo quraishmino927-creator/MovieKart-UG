@@ -26,24 +26,31 @@ import {
   SkipForward,
   Music,
   Eye,
-  Clock
+  Clock,
+  ExternalLink,
+  Copy
 } from 'lucide-react';
 import { VJTrack, MusicVideo } from '../types';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
   getOfflineVideoRecord,
   extractGoogleDriveFileId,
-  buildNetlifyDriveDownloadUrl
+  buildNetlifyDriveDownloadUrl,
+  isHttpMixedContentUrl,
+  buildHttpsVideoProxyUrl,
+  isSafeExternalHttpUrl
 } from '../lib/offlineDownloads';
 
-type QualityOption = 'Auto' | '1080p' | '720p' | '480p' | '360p';
+type QualityOption = '480p' | '720p' | '1080p';
+
+const TARGET_BUFFER_SECONDS = 30;
+const MAIN_LINK_TIMEOUT_MS = 5000;
+const AUTO_QUALITY_STALL_MS = 5000;
 
 const QUALITY_OPTIONS: { value: QualityOption; label: string; hint: string }[] = [
-  { value: 'Auto', label: 'Auto (Recommended)', hint: 'Adapts to your connection' },
-  { value: '1080p', label: '1080p Full HD', hint: 'Best picture quality' },
-  { value: '720p', label: '720p HD', hint: 'Balanced data & clarity' },
-  { value: '480p', label: '480p Data Saver', hint: 'Best for slower mobile networks' },
-  { value: '360p', label: '360p Low Data', hint: 'Fastest loading on 3G/weak signal' },
+  { value: '480p', label: '480p Data Saver', hint: 'Fastest on slow mobile networks' },
+  { value: '720p', label: '720p HD (Default)', hint: 'Sharp picture & 2x faster load' },
+  { value: '1080p', label: '1080p Full HD', hint: 'Best detail on fast WiFi' },
 ];
 
 const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5];
@@ -69,7 +76,9 @@ export const VideoPlayerModal: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSavedTimeRef = useRef<number>(0);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const slowNetworkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoQualityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mainFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasStreamStartedRef = useRef<boolean>(false);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | 'center' }>({
     time: 0,
     side: 'center',
@@ -83,16 +92,20 @@ export const VideoPlayerModal: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [forcedLandscape, setForcedLandscape] = useState<boolean>(false);
 
-  // Playback state
+  // Playback state — default to 720p for 2x faster mobile loading + Auto-Quality enabled
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
   const [bufferedEnd, setBufferedEnd] = useState<number>(0);
+  const [bufferedAhead, setBufferedAhead] = useState<number>(0);
   const [volume, setVolume] = useState<number>(1);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [showVolumeSlider, setShowVolumeSlider] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [selectedQuality, setSelectedQuality] = useState<QualityOption>('Auto');
+  const [selectedQuality, setSelectedQuality] = useState<QualityOption>('720p');
+  const [autoQualityEnabled, setAutoQualityEnabled] = useState<boolean>(true);
+  const [usingBackupLink, setUsingBackupLink] = useState<boolean>(false);
+  const [bothLinksFailed, setBothLinksFailed] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   // Controls & overlays
@@ -100,6 +113,7 @@ export const VideoPlayerModal: React.FC = () => {
   const [showSettingsMenu, setShowSettingsMenu] = useState<boolean>(false);
   const [isBuffering, setIsBuffering] = useState<boolean>(true);
   const [showSlowNetworkPrompt, setShowSlowNetworkPrompt] = useState<boolean>(false);
+  const [showOpenBrowserPrompt, setShowOpenBrowserPrompt] = useState<boolean>(false);
   const [playbackError, setPlaybackError] = useState<string>('');
   const [seekFeedback, setSeekFeedback] = useState<'back' | 'forward' | null>(null);
 
@@ -116,23 +130,34 @@ export const VideoPlayerModal: React.FC = () => {
   const [resolvedYoutubeUrl, setResolvedYoutubeUrl] = useState<string>('');
 
   const item = currentlyPlayingItem;
-  const videoUrl = item?.videoUrl || '';
+  const primaryVideoUrl = (item?.videoUrl || '').trim();
+  const backupVideoUrl = (item?.backupVideoUrl || '').trim();
+  const hasBackupLink = Boolean(backupVideoUrl && backupVideoUrl !== primaryVideoUrl);
+  const videoUrl = usingBackupLink && hasBackupLink ? backupVideoUrl : primaryVideoUrl;
 
   useEffect(() => {
     setActiveVJTrack(selectedVJTrack);
   }, [selectedVJTrack]);
 
-  // Reset per-item playback state when opening a new movie/episode
+  // Reset per-item playback state when opening a new movie/episode (default quality = 720p)
   useEffect(() => {
     if (!item) return;
+    hasStreamStartedRef.current = false;
     setHasEnded(false);
     setAutoPlayCountdown(null);
     setPlaybackError('');
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
+    setShowOpenBrowserPrompt(false);
+    setSelectedQuality('720p');
+    setAutoQualityEnabled(true);
+    setUsingBackupLink(false);
+    setBothLinksFailed(false);
+    setReloadNonce(0);
     setCurrentTime(0);
     setDuration(0);
     setBufferedEnd(0);
+    setBufferedAhead(0);
     setShowSettingsMenu(false);
     setControlsVisible(true);
     setForcedLandscape(false);
@@ -332,22 +357,116 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(videoUrl) : '';
 
+  const isMixedContentHttp =
+    !checkingOfflineBlob &&
+    !isPlayingLocalOffline &&
+    !isStrictOfflinePlayback &&
+    !googleDriveFileId &&
+    !isYouTube &&
+    isHttpMixedContentUrl(videoUrl);
+
+  const safeRawOpenUrl = isSafeExternalHttpUrl(videoUrl)
+    ? videoUrl
+    : isSafeExternalHttpUrl(primaryVideoUrl)
+      ? primaryVideoUrl
+      : '';
+
+  const safeBackupOpenUrl = isSafeExternalHttpUrl(backupVideoUrl) ? backupVideoUrl : '';
+
+  // Keep effectiveVideoSrc independent of selectedQuality so Auto-Quality switches NEVER stop or restart playback!
   const effectiveVideoSrc = (() => {
     if (localOfflineUrl) return localOfflineUrl;
     if (isStrictOfflinePlayback) return '';
     if (googleDriveFileId) {
       const base = buildNetlifyDriveDownloadUrl(googleDriveFileId);
-      const qParam = selectedQuality !== 'Auto' ? `&q=${encodeURIComponent(selectedQuality)}` : '';
       const rParam = reloadNonce > 0 ? `&r=${reloadNonce}` : '';
-      return `${base}&mode=stream${qParam}${rParam}`;
+      return `${base}&mode=stream${rParam}`;
     }
     if (!videoUrl) return '';
+    if (isMixedContentHttp) {
+      const proxied = buildHttpsVideoProxyUrl(videoUrl);
+      return reloadNonce > 0 ? `${proxied}&mk_r=${reloadNonce}` : proxied;
+    }
     if (reloadNonce > 0) {
       const sep = videoUrl.includes('?') ? '&' : '?';
       return `${videoUrl}${sep}mk_r=${reloadNonce}`;
     }
     return videoUrl;
   })();
+
+  const streamInstanceKey = `${item?.id || 'none'}:${usingBackupLink ? 'backup' : 'main'}:${reloadNonce}`;
+
+  // Inspect real upstream error reason via video-proxy probe / Drive HEAD + MediaError
+  const resolveRealErrorReason = useCallback(
+    async (mediaErr?: MediaError | null): Promise<string> => {
+      let mediaReason = '';
+      if (mediaErr) {
+        if (mediaErr.code === 1) mediaReason = 'Playback was aborted before loading finished.';
+        else if (mediaErr.code === 2) mediaReason = 'Network connection dropped while streaming video.';
+        else if (mediaErr.code === 3) mediaReason = 'Video codec/file could not be decoded by this browser.';
+        else if (mediaErr.code === 4) {
+          mediaReason = isMixedContentHttp
+            ? 'HTTP video stream blocked or unavailable through HTTPS proxy.'
+            : 'Video source unavailable or format not supported in browser.';
+        }
+        if (mediaErr.message) {
+          mediaReason = `${mediaReason} (${mediaErr.message})`.trim();
+        }
+      }
+
+      if (isMixedContentHttp && videoUrl) {
+        try {
+          const probeRes = await fetch(buildHttpsVideoProxyUrl(videoUrl, { probe: true }), {
+            cache: 'no-store',
+          });
+          const data = await probeRes.json().catch(() => null);
+          if (data && typeof data.error === 'string' && data.error.trim()) {
+            return data.error.trim();
+          }
+          if (!probeRes.ok) {
+            return `Stream proxy returned HTTP ${probeRes.status}`;
+          }
+        } catch {
+          return 'Unable to connect to HTTP stream server via HTTPS proxy.';
+        }
+      } else if (googleDriveFileId) {
+        try {
+          const res = await fetch(`${buildNetlifyDriveDownloadUrl(googleDriveFileId)}&mode=stream`, {
+            method: 'HEAD',
+            cache: 'no-store',
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data && typeof data.error === 'string') return data.error;
+            return `Google Drive returned HTTP ${res.status}`;
+          }
+        } catch {
+          // Fall through to mediaReason
+        }
+      }
+
+      return mediaReason || 'Unable to load video stream right now. Try Backup Link or Open in VLC / Chrome.';
+    },
+    [googleDriveFileId, isMixedContentHttp, videoUrl]
+  );
+
+  // Switch cleanly to Backup Link (Legacy link) preserving play intent
+  const switchToBackupLink = useCallback(
+    (reasonToast?: string) => {
+      if (!hasBackupLink) return;
+      hasStreamStartedRef.current = false;
+      setUsingBackupLink(true);
+      setBothLinksFailed(false);
+      setPlaybackError('');
+      setIsBuffering(true);
+      setShowSlowNetworkPrompt(false);
+      setShowOpenBrowserPrompt(false);
+      if (reasonToast) {
+        showToast(reasonToast);
+      }
+    },
+    [hasBackupLink, showToast]
+  );
 
   // Auto-hide controls after 3 seconds of inactivity while playing (YouTube / Netflix behavior)
   const scheduleHideControls = useCallback(() => {
@@ -378,11 +497,11 @@ export const VideoPlayerModal: React.FC = () => {
     scheduleHideControls();
   }, [scheduleHideControls]);
 
-  // 10-second slow network detector while buffering
+  // 5-Second Main Link Timeout -> Automatically try Backup Link if configured, or probe & expose Open in Browser
   useEffect(() => {
-    if (slowNetworkTimerRef.current) {
-      clearTimeout(slowNetworkTimerRef.current);
-      slowNetworkTimerRef.current = null;
+    if (mainFallbackTimerRef.current) {
+      clearTimeout(mainFallbackTimerRef.current);
+      mainFallbackTimerRef.current = null;
     }
 
     if (
@@ -392,22 +511,100 @@ export const VideoPlayerModal: React.FC = () => {
       checkingOfflineBlob ||
       missingOfflineBlob ||
       playbackError ||
-      !isBuffering ||
-      selectedQuality === '480p' ||
-      selectedQuality === '360p'
+      hasEnded ||
+      hasStreamStartedRef.current
+    ) {
+      return;
+    }
+
+    mainFallbackTimerRef.current = setTimeout(async () => {
+      if (hasStreamStartedRef.current) return;
+
+      if (!usingBackupLink && hasBackupLink) {
+        switchToBackupLink('Main link timed out after 5s — trying Backup Link...');
+        return;
+      }
+
+      // If no backup (or already on backup) and still hasn't started in 5s:
+      // Show [Open in Browser] immediately and probe upstream if HTTP proxy or Drive
+      setShowOpenBrowserPrompt(true);
+      if (isMixedContentHttp || googleDriveFileId) {
+        const probeReason = await resolveRealErrorReason(null);
+        if (
+          !hasStreamStartedRef.current &&
+          /HTTP \d|timed out|unreachable|web\/error page|blocked|Drive quota|not found|private/i.test(
+            probeReason
+          )
+        ) {
+          setIsBuffering(false);
+          setIsPlaying(false);
+          setControlsVisible(true);
+          if (usingBackupLink && hasBackupLink) setBothLinksFailed(true);
+          setPlaybackError(probeReason);
+        }
+      }
+    }, MAIN_LINK_TIMEOUT_MS);
+
+    return () => {
+      if (mainFallbackTimerRef.current) {
+        clearTimeout(mainFallbackTimerRef.current);
+        mainFallbackTimerRef.current = null;
+      }
+    };
+  }, [
+    item?.id,
+    usingBackupLink,
+    reloadNonce,
+    hasBackupLink,
+    isYouTube,
+    isPlayingLocalOffline,
+    checkingOfflineBlob,
+    missingOfflineBlob,
+    playbackError,
+    hasEnded,
+    isMixedContentHttp,
+    switchToBackupLink,
+    resolveRealErrorReason
+  ]);
+
+  // Slow-network Auto-Quality step-down (1080p -> 720p -> 480p) WITHOUT stopping playback
+  useEffect(() => {
+    if (autoQualityTimerRef.current) {
+      clearTimeout(autoQualityTimerRef.current);
+      autoQualityTimerRef.current = null;
+    }
+
+    if (
+      !item ||
+      isYouTube ||
+      isPlayingLocalOffline ||
+      checkingOfflineBlob ||
+      missingOfflineBlob ||
+      playbackError ||
+      hasEnded ||
+      !isBuffering
     ) {
       setShowSlowNetworkPrompt(false);
       return;
     }
 
-    slowNetworkTimerRef.current = setTimeout(() => {
-      setShowSlowNetworkPrompt(true);
-    }, 10000);
+    autoQualityTimerRef.current = setTimeout(() => {
+      if (autoQualityEnabled && selectedQuality !== '480p') {
+        const nextQuality: QualityOption = selectedQuality === '1080p' ? '720p' : '480p';
+        setSelectedQuality(nextQuality);
+        showToast(`Slow network detected — Auto-Quality stepped down to ${nextQuality}`);
+      } else if (selectedQuality !== '480p') {
+        setShowSlowNetworkPrompt(true);
+      }
+      if (isMixedContentHttp || safeRawOpenUrl) {
+        setShowOpenBrowserPrompt(true);
+      }
+    }, AUTO_QUALITY_STALL_MS);
 
     return () => {
-      if (slowNetworkTimerRef.current) {
-        clearTimeout(slowNetworkTimerRef.current);
-        slowNetworkTimerRef.current = null;
+      if (autoQualityTimerRef.current) {
+        clearTimeout(autoQualityTimerRef.current);
+        autoQualityTimerRef.current = null;
       }
     };
   }, [
@@ -417,8 +614,13 @@ export const VideoPlayerModal: React.FC = () => {
     checkingOfflineBlob,
     missingOfflineBlob,
     playbackError,
+    hasEnded,
     isBuffering,
-    selectedQuality
+    autoQualityEnabled,
+    selectedQuality,
+    isMixedContentHttp,
+    safeRawOpenUrl,
+    showToast
   ]);
 
   // Apply playbackRate & volume to <video>
@@ -632,20 +834,11 @@ export const VideoPlayerModal: React.FC = () => {
   };
 
   const handleQualitySelect = (quality: QualityOption) => {
-    const vid = videoRef.current;
-    if (vid && vid.currentTime > 0) {
-      pendingResumeTimeRef.current = vid.currentTime;
-    }
     setSelectedQuality(quality);
     setShowSettingsMenu(false);
     setShowSlowNetworkPrompt(false);
-    if (quality === '480p' || quality === '360p') {
-      setIsBuffering(true);
-      setReloadNonce((n) => n + 1);
-      showToast(`MovieKart switched to ${quality} Data Saver for smoother playback`);
-    } else {
-      showToast(`MovieKart quality set to ${quality}`);
-    }
+    // Keep stream running seamlessly without resetting or stopping <video>
+    showToast(`Quality set to ${quality}${quality === '480p' ? ' (Data Saver)' : quality === '720p' ? ' (Balanced HD)' : ' (Full HD)'}`);
     revealControlsTemporarily();
   };
 
@@ -654,10 +847,31 @@ export const VideoPlayerModal: React.FC = () => {
     if (vid && vid.currentTime > 0) {
       pendingResumeTimeRef.current = vid.currentTime;
     }
+    hasStreamStartedRef.current = false;
     setPlaybackError('');
+    setBothLinksFailed(false);
     setIsBuffering(true);
     setShowSlowNetworkPrompt(false);
     setReloadNonce((n) => n + 1);
+  };
+
+  const handleTryBackupAction = () => {
+    const vid = videoRef.current;
+    if (vid && vid.currentTime > 0) {
+      pendingResumeTimeRef.current = vid.currentTime;
+    }
+    if (hasBackupLink && !usingBackupLink) {
+      switchToBackupLink('Switching to Backup Link...');
+    } else if (hasBackupLink) {
+      hasStreamStartedRef.current = false;
+      setPlaybackError('');
+      setBothLinksFailed(false);
+      setIsBuffering(true);
+      setReloadNonce((n) => n + 1);
+      showToast('Retrying Backup Link...');
+    } else {
+      handleRetryPlayback();
+    }
   };
 
   const handleRotateToggle = () => {
@@ -763,6 +977,30 @@ export const VideoPlayerModal: React.FC = () => {
   const downloadInfo = getDownloadStatus(item.id);
   const isDownloaded = Boolean(downloadInfo?.status === 'completed' && downloadInfo?.hasLocalBlob);
 
+  const syncBufferedState = (vid: HTMLVideoElement) => {
+    if (!vid.buffered || vid.buffered.length === 0) {
+      setBufferedEnd(0);
+      setBufferedAhead(0);
+      return;
+    }
+    try {
+      const cur = vid.currentTime || 0;
+      let activeEnd = vid.buffered.end(vid.buffered.length - 1);
+      for (let i = 0; i < vid.buffered.length; i++) {
+        const start = vid.buffered.start(i);
+        const end = vid.buffered.end(i);
+        if (cur >= start - 0.5 && cur <= end + 0.5) {
+          activeEnd = end;
+          break;
+        }
+      }
+      setBufferedEnd(activeEnd);
+      setBufferedAhead(Math.max(0, activeEnd - cur));
+    } catch {
+      // ignore buffered range error
+    }
+  };
+
   const handleTimeUpdate = () => {
     const vid = videoRef.current;
     if (!vid) return;
@@ -771,13 +1009,7 @@ export const VideoPlayerModal: React.FC = () => {
     if (Number.isFinite(vid.duration) && vid.duration > 0) {
       setDuration(vid.duration);
     }
-    if (vid.buffered && vid.buffered.length > 0) {
-      try {
-        setBufferedEnd(vid.buffered.end(vid.buffered.length - 1));
-      } catch {
-        // ignore buffered range error
-      }
-    }
+    syncBufferedState(vid);
     if (Math.abs(cur - lastSavedTimeRef.current) >= 4) {
       lastSavedTimeRef.current = cur;
       saveProgress(cur, vid.duration);
@@ -843,6 +1075,22 @@ export const VideoPlayerModal: React.FC = () => {
           MovieKart Settings
         </span>
         <span className="text-[10px] font-bold text-[#E50914]">{selectedQuality}</span>
+      </div>
+
+      <div className="flex items-center justify-between px-2 py-1.5 mb-2.5 rounded-lg bg-white/5 border border-white/10">
+        <span className="text-[11px] font-bold text-gray-200">Auto-Quality</span>
+        <button
+          type="button"
+          onClick={() => {
+            setAutoQualityEnabled((prev) => !prev);
+            revealControlsTemporarily();
+          }}
+          className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+            autoQualityEnabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/10 text-gray-400'
+          }`}
+        >
+          {autoQualityEnabled ? 'ON' : 'OFF'}
+        </button>
       </div>
 
       <p className="text-[10px] uppercase tracking-wider text-gray-400 font-bold mb-1.5 px-1">
@@ -973,28 +1221,51 @@ export const VideoPlayerModal: React.FC = () => {
           </>
         ) : (
           <>
-            {/* Native HTML5 <video> — NO Google Drive iframe, NO native overlapping controls */}
+            {/* Native HTML5 <video> — preload="auto" targeting 30s buffer, auto-fallback & smooth quality switch */}
             <video
-              key={effectiveVideoSrc}
+              key={streamInstanceKey}
               ref={videoRef}
               src={effectiveVideoSrc}
               poster={item.backdropUrl || item.posterUrl}
               autoPlay
               playsInline
-              preload={selectedQuality === '480p' || selectedQuality === '360p' ? 'metadata' : 'auto'}
+              preload="auto"
               controls={false}
               controlsList="nodownload"
               onLoadStart={() => {
+                hasStreamStartedRef.current = false;
                 setIsBuffering(true);
                 setPlaybackError('');
               }}
-              onWaiting={() => setIsBuffering(true)}
-              onStalled={() => setIsBuffering(true)}
+              onLoadedData={() => {
+                hasStreamStartedRef.current = true;
+                if (videoRef.current) syncBufferedState(videoRef.current);
+              }}
+              onProgress={() => {
+                if (videoRef.current) {
+                  syncBufferedState(videoRef.current);
+                  if (videoRef.current.readyState >= 3) {
+                    hasStreamStartedRef.current = true;
+                  }
+                }
+              }}
+              onWaiting={() => {
+                setIsBuffering(true);
+              }}
+              onStalled={() => {
+                // Keep playback resilient on slow networks — show Buffering... Please wait, NEVER Stream Interrupted
+                if (videoRef.current && videoRef.current.readyState < 3) {
+                  setIsBuffering(true);
+                }
+              }}
               onCanPlay={() => {
+                hasStreamStartedRef.current = true;
                 setIsBuffering(false);
                 setShowSlowNetworkPrompt(false);
+                if (videoRef.current) syncBufferedState(videoRef.current);
               }}
               onPlaying={() => {
+                hasStreamStartedRef.current = true;
                 setIsPlaying(true);
                 setIsBuffering(false);
                 setShowSlowNetworkPrompt(false);
@@ -1005,19 +1276,30 @@ export const VideoPlayerModal: React.FC = () => {
                 setControlsVisible(true);
               }}
               onTimeUpdate={handleTimeUpdate}
-              onLoadedMetadata={handleLoadedMetadata}
+              onLoadedMetadata={() => {
+                hasStreamStartedRef.current = true;
+                handleLoadedMetadata();
+              }}
               onEnded={() => {
                 setIsPlaying(false);
                 setHasEnded(true);
                 setControlsVisible(true);
               }}
-              onError={() => {
+              onError={async () => {
+                const mediaErr = videoRef.current?.error || null;
+                if (!usingBackupLink && hasBackupLink) {
+                  switchToBackupLink('Main link failed — trying Backup Link...');
+                  return;
+                }
                 setIsBuffering(false);
                 setIsPlaying(false);
                 setControlsVisible(true);
-                setPlaybackError(
-                  'Unable to load video right now. Please check your connection or switch to 480p.'
-                );
+                setShowOpenBrowserPrompt(true);
+                if (usingBackupLink && hasBackupLink) {
+                  setBothLinksFailed(true);
+                }
+                const realReason = await resolveRealErrorReason(mediaErr);
+                setPlaybackError(realReason);
               }}
               className="w-full h-full object-contain bg-black"
             />
@@ -1043,61 +1325,127 @@ export const VideoPlayerModal: React.FC = () => {
               </div>
             )}
 
-            {/* Real Center Buffering Spinner + "Loading..." + >10s Slow Network 480p Switch */}
+            {/* Real Center Buffering Spinner + "Buffering... Please wait" + 30s buffer indicator + Quick Actions */}
             {isBuffering && !playbackError && !hasEnded && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/45 pointer-events-auto px-4 text-center"
               >
-                <div className="flex flex-col items-center gap-2.5">
+                <div className="flex flex-col items-center gap-2.5 max-w-xs">
                   <div className="w-12 h-12 rounded-full bg-black/65 border border-white/15 flex items-center justify-center backdrop-blur-md">
                     <Loader2 className="w-7 h-7 text-[#E50914] animate-spin" />
                   </div>
                   <span className="text-sm font-bold text-white tracking-wide drop-shadow">
-                    Loading...
+                    Buffering... Please wait
                   </span>
-                  {showSlowNetworkPrompt && (
-                    <button
-                      type="button"
-                      onClick={() => handleQualitySelect('480p')}
-                      className="mt-1 px-4 py-2 rounded-full bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-xl shadow-red-900/50 active:scale-95 transition-transform cursor-pointer"
-                    >
-                      Slow network - Switch to 480p?
-                    </button>
-                  )}
+                  <span className="text-[11px] font-semibold text-gray-300 tabular-nums">
+                    {selectedQuality}
+                    {autoQualityEnabled ? ' (Auto)' : ''} · Buffer {Math.min(TARGET_BUFFER_SECONDS, Math.round(bufferedAhead))}s / {TARGET_BUFFER_SECONDS}s
+                    {usingBackupLink ? ' · Backup Link' : ''}
+                  </span>
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                    {showSlowNetworkPrompt && selectedQuality !== '480p' && (
+                      <button
+                        type="button"
+                        onClick={() => handleQualitySelect('480p')}
+                        className="px-3.5 py-2 rounded-full bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-xl shadow-red-900/50 active:scale-95 transition-transform cursor-pointer"
+                      >
+                        Slow network - Switch to 480p
+                      </button>
+                    )}
+                    {showOpenBrowserPrompt && safeRawOpenUrl && (
+                      <a
+                        href={safeRawOpenUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-bold"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open in Browser</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* Branded MovieKart Error Fallback (never mentions drive.google.com) */}
+            {/* Playback Error Diagnostics + [Try Backup] + [Open in VLC / Chrome] + [Open in Browser] */}
             {playbackError && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/85 backdrop-blur-md p-5 text-center"
+                className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/90 backdrop-blur-md p-5 text-center"
               >
                 <AlertCircle className="w-10 h-10 text-[#E50914] mb-2" />
                 <h3 className="text-sm sm:text-base font-extrabold text-white mb-1">
-                  MovieKart Stream Interrupted
+                  {bothLinksFailed ? 'Main & Backup Links Failed' : 'Video Playback Failed'}
                 </h3>
-                <p className="text-xs text-gray-300 max-w-xs mb-4">{playbackError}</p>
+                <p className="text-xs text-red-300 font-semibold max-w-sm mb-4 px-3 py-2 rounded-xl bg-red-950/40 border border-red-500/30 break-words">
+                  Reason: {playbackError}
+                </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={handleRetryPlayback}
+                    onClick={handleTryBackupAction}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Retry</span>
+                    <span>Try Backup</span>
                   </button>
-                  {selectedQuality !== '480p' && (
+
+                  {safeRawOpenUrl && (
+                    <a
+                      href={safeRawOpenUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open in VLC / Chrome</span>
+                    </a>
+                  )}
+
+                  {isMixedContentHttp && safeRawOpenUrl && (
+                    <a
+                      href={safeRawOpenUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open in Browser</span>
+                    </a>
+                  )}
+
+                  {safeBackupOpenUrl && safeBackupOpenUrl !== safeRawOpenUrl && (
+                    <a
+                      href={safeBackupOpenUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 text-xs font-semibold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Backup Link</span>
+                    </a>
+                  )}
+
+                  {safeRawOpenUrl && (
                     <button
                       type="button"
-                      onClick={() => handleQualitySelect('480p')}
-                      className="px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard?.writeText(safeRawOpenUrl);
+                          showToast('Video link copied! Paste in VLC Network Stream.');
+                        } catch {
+                          showToast('Long-press Open in VLC / Chrome to copy link.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 text-xs font-semibold cursor-pointer"
                     >
-                      Switch to 480p
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Link</span>
                     </button>
                   )}
+
                   <button
                     type="button"
                     onClick={handleExitPlayer}
@@ -1359,18 +1707,55 @@ export const VideoPlayerModal: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Right: Quality badge + Settings + Rotate + Fullscreen */}
+                  {/* Right: Direct 480p / 720p / 1080p Quality Selector + Settings + Download + Fullscreen */}
                   <div className="flex items-center gap-1.5 sm:gap-2">
+                    <div
+                      role="group"
+                      aria-label="Video Quality"
+                      className="flex items-center bg-white/10 rounded-lg p-0.5 border border-white/15"
+                    >
+                      {(['480p', '720p', '1080p'] as QualityOption[]).map((q) => {
+                        const active = selectedQuality === q;
+                        return (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => handleQualitySelect(q)}
+                            className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-extrabold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#E50914] text-white shadow'
+                                : 'text-gray-200 hover:bg-white/10'
+                            }`}
+                          >
+                            {q}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {isMixedContentHttp && safeRawOpenUrl && (
+                      <a
+                        href={safeRawOpenUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open direct video link in browser"
+                        className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Browser</span>
+                      </a>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
                         setShowSettingsMenu((prev) => !prev);
                         revealControlsTemporarily();
                       }}
-                      className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      aria-label="Player Settings"
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
                     >
-                      <Settings className="w-3.5 h-3.5" />
-                      <span>{selectedQuality}</span>
+                      <Settings className="w-4 h-4" />
                     </button>
 
                     {!isDownloaded && !item.isTrailer && (
@@ -1761,60 +2146,115 @@ export const VideoPlayerModal: React.FC = () => {
 
               {/* Portrait Quick Controls Bar */}
               {!isYouTube && (
-                <div className="grid grid-cols-5 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => skipBySeconds(-10)}
-                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    <span>-10s</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={togglePlayPause}
-                    className="py-2.5 rounded-xl bg-[#E50914] text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-                  >
-                    {isPlaying ? (
-                      <>
-                        <Pause className="w-4 h-4 fill-white" />
-                        <span>Pause</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-4 h-4 fill-white" />
-                        <span>Play</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => skipBySeconds(10)}
-                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-                  >
-                    <RotateCw className="w-4 h-4" />
-                    <span>+10s</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setControlsVisible(true);
-                      setShowSettingsMenu((prev) => !prev);
-                    }}
-                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-                  >
-                    <Settings className="w-4 h-4" />
-                    <span>{selectedQuality}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleFullscreenToggle}
-                    className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
-                  >
-                    <Maximize className="w-4 h-4" />
-                    <span>Full</span>
-                  </button>
-                </div>
+                <>
+                  <div className="grid grid-cols-5 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => skipBySeconds(-10)}
+                      className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>-10s</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={togglePlayPause}
+                      className="py-2.5 rounded-xl bg-[#E50914] text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                    >
+                      {isPlaying ? (
+                        <>
+                          <Pause className="w-4 h-4 fill-white" />
+                          <span>Pause</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-4 h-4 fill-white" />
+                          <span>Play</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => skipBySeconds(10)}
+                      className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                    >
+                      <RotateCw className="w-4 h-4" />
+                      <span>+10s</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setControlsVisible(true);
+                        setShowSettingsMenu((prev) => !prev);
+                      }}
+                      className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                    >
+                      <Settings className="w-4 h-4" />
+                      <span>{selectedQuality}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFullscreenToggle}
+                      className="py-2.5 rounded-xl bg-[#14141d] border border-white/10 text-white flex flex-col items-center justify-center gap-1 text-[10px] font-bold active:scale-95 cursor-pointer"
+                    >
+                      <Maximize className="w-4 h-4" />
+                      <span>Full</span>
+                    </button>
+                  </div>
+
+                  {/* Direct 480p / 720p / 1080p Selector + Backup / Open in Browser */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#111119] border border-white/10 p-2.5">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold text-gray-400 uppercase mr-1">
+                        Quality:
+                      </span>
+                      {(['480p', '720p', '1080p'] as QualityOption[]).map((q) => {
+                        const active = selectedQuality === q;
+                        return (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => handleQualitySelect(q)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#E50914] text-white'
+                                : 'bg-white/10 text-gray-300 hover:bg-white/15'
+                            }`}
+                          >
+                            {q}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {hasBackupLink && (
+                        <button
+                          type="button"
+                          onClick={handleTryBackupAction}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            usingBackupLink
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              : 'bg-white/10 text-white hover:bg-white/20'
+                          }`}
+                        >
+                          {usingBackupLink ? 'Backup Active' : 'Try Backup'}
+                        </button>
+                      )}
+                      {isMixedContentHttp && safeRawOpenUrl && (
+                        <a
+                          href={safeRawOpenUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Open in Browser</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </>
               )}
 
               {/* Audio Track & Download Actions */}

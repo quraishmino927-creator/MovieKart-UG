@@ -192,6 +192,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     artist: '',
     thumbnailUrl: '',
     videoUrl: '',
+    backupVideoUrl: '',
     category: 'Ugandan' as MusicCategory,
     duration: '3:30'
   };
@@ -212,6 +213,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     director: '',
     cast: '',
     videoUrl: '',
+    backupVideoUrl: '',
     trailerUrl: '',
     fileSizeMb: 450,
     isTrending: false,
@@ -230,6 +232,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     episodeNumber: 1,
     episodeTitle: '',
     videoUrl: '',
+    backupVideoUrl: '',
     trailerUrl: '',
     duration: '42m',
     synopsis: ''
@@ -273,6 +276,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     description: '',
     posterUrl: '',
     videoUrl: '',
+    backupVideoUrl: '',
     vjName: 'VJ Junior',
     genre: 'Ugandan Hits',
     duration: '2h 00m',
@@ -617,6 +621,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       director: movie.director,
       cast: movie.cast.join(', '),
       videoUrl: movie.videoUrl,
+      backupVideoUrl: movie.backupVideoUrl || '',
       trailerUrl: movie.trailerUrl || '',
       fileSizeMb: movie.fileSizeMb,
       isTrending: !!movie.isTrending,
@@ -637,6 +642,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       artist: video.artist,
       thumbnailUrl: video.thumbnailUrl,
       videoUrl: video.videoUrl,
+      backupVideoUrl: video.backupVideoUrl || '',
       category: video.category,
       duration: video.duration || '3:30'
     });
@@ -656,6 +662,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       description: premiere.description || '',
       posterUrl: premiere.posterUrl || '',
       videoUrl: premiere.videoUrl || '',
+      backupVideoUrl: premiere.backupVideoUrl || '',
       vjName: premiere.vjName || '',
       genre: premiere.genre || 'Ugandan Hits',
       duration: premiere.duration || '2h 00m',
@@ -726,6 +733,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           posterUrl: premiereForm.posterUrl.trim(),
           backdropUrl: premiereForm.posterUrl.trim(),
           videoUrl: premiereForm.videoUrl.trim(),
+          backupVideoUrl: premiereForm.backupVideoUrl.trim(),
           vjName: premiereForm.vjName.trim(),
           genre: premiereForm.genre.trim(),
           duration: premiereForm.duration.trim(),
@@ -741,6 +749,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           posterUrl: premiereForm.posterUrl.trim(),
           backdropUrl: premiereForm.posterUrl.trim(),
           videoUrl: premiereForm.videoUrl.trim(),
+          backupVideoUrl: premiereForm.backupVideoUrl.trim(),
           vjName: premiereForm.vjName.trim(),
           genre: premiereForm.genre.trim(),
           duration: premiereForm.duration.trim(),
@@ -811,6 +820,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           artist: musicForm.artist.trim(),
           thumbnailUrl: musicForm.thumbnailUrl.trim(),
           videoUrl: musicForm.videoUrl.trim(),
+          backupVideoUrl: musicForm.backupVideoUrl.trim(),
           category: musicForm.category,
           duration: musicForm.duration.trim() || '3:30'
         });
@@ -820,6 +830,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           artist: musicForm.artist.trim(),
           thumbnailUrl: musicForm.thumbnailUrl.trim(),
           videoUrl: musicForm.videoUrl.trim(),
+          backupVideoUrl: musicForm.backupVideoUrl.trim(),
           category: musicForm.category,
           duration: musicForm.duration.trim() || '3:30'
         });
@@ -875,6 +886,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             .map((c) => c.trim())
             .filter(Boolean),
           videoUrl: movieForm.videoUrl,
+          backupVideoUrl: movieForm.backupVideoUrl.trim(),
           trailerUrl: movieForm.trailerUrl.trim(),
           fileSizeMb: Number(movieForm.fileSizeMb),
           isTrending: movieForm.isTrending,
@@ -901,6 +913,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             .map((c) => c.trim())
             .filter(Boolean),
           videoUrl: movieForm.videoUrl,
+          backupVideoUrl: movieForm.backupVideoUrl.trim(),
           trailerUrl: movieForm.trailerUrl.trim(),
           fileSizeMb: Number(movieForm.fileSizeMb),
           isTrending: movieForm.isTrending,
@@ -936,6 +949,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         episodeNumber: Number(tvShowForm.episodeNumber),
         episodeTitle: tvShowForm.episodeTitle,
         videoUrl: tvShowForm.videoUrl,
+        backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
         trailerUrl: tvShowForm.trailerUrl.trim(),
         duration: tvShowForm.duration,
         synopsis: tvShowForm.synopsis
@@ -949,6 +963,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         episodeNumber: 1,
         episodeTitle: '',
         videoUrl: '',
+        backupVideoUrl: '',
         trailerUrl: '',
         duration: '42m',
         synopsis: ''
@@ -1440,6 +1455,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                                       episodeNumber: (s.seasons[s.seasons.length - 1]?.episodes.length || 0) + 1,
                                       episodeTitle: '',
                                       videoUrl: '',
+                                      backupVideoUrl: '',
                                       trailerUrl: s.trailerUrl || '',
                                       duration: '45m',
                                       synopsis: ''
@@ -2013,6 +2029,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                                   episodeNumber: (s.seasons[s.seasons.length - 1]?.episodes.length || 0) + 1,
                                   episodeTitle: '',
                                   videoUrl: '',
+                                  backupVideoUrl: '',
                                   trailerUrl: s.trailerUrl || '',
                                   duration: '45m',
                                   synopsis: ''
@@ -3148,6 +3165,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       placeholder="https://drive.google.com/file/d/... or direct .mp4 link"
                       className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                     />
+                    <div className="pt-1">
+                      <label className="block text-gray-300 font-semibold mb-1">
+                        Backup Link <span className="text-gray-400 font-normal">(Legacy link — auto-used if main link fails)</span>
+                      </label>
+                      <input
+                        type="url"
+                        value={musicForm.backupVideoUrl}
+                        onChange={(e) => setMusicForm({ ...musicForm, backupVideoUrl: e.target.value })}
+                        placeholder="https://... or http://... backup stream URL"
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -3261,7 +3290,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     value={tvShowForm.videoUrl}
                     onChange={(e) => setTvShowForm({ ...tvShowForm, videoUrl: e.target.value })}
                     placeholder="https://drive.google.com/file/d/... or direct .mp4"
-                    className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                    className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                  />
+                  <label className="text-gray-300 font-semibold block pt-1">
+                    Backup Link <span className="text-gray-400 font-normal">(Legacy link)</span>
+                  </label>
+                  <input
+                    type="url"
+                    value={tvShowForm.backupVideoUrl}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, backupVideoUrl: e.target.value })}
+                    placeholder="https://... or http://... backup episode link"
+                    className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
                 </div>
 
@@ -3481,6 +3520,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
                 </div>
+              </div>
+
+              {/* Backup Link (Legacy link) */}
+              <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
+                <label className="block text-gray-200 font-bold">
+                  Backup Link <span className="text-gray-400 font-normal">(Legacy link — Optional)</span>
+                </label>
+                <input
+                  type="url"
+                  value={movieForm.backupVideoUrl}
+                  onChange={(e) => setMovieForm({ ...movieForm, backupVideoUrl: e.target.value })}
+                  placeholder="https://... or http://... backup stream if main link fails"
+                  className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                />
+                <p className="text-[10px] text-gray-400">
+                  If the main movie link fails or times out within 5 seconds, the player automatically tries this Backup Link.
+                </p>
               </div>
 
               {/* Optional Trailer URL */}
@@ -3724,6 +3780,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   value={tvShowForm.videoUrl}
                   onChange={(e) => setTvShowForm({ ...tvShowForm, videoUrl: e.target.value })}
                   placeholder="https://firebasestorage.googleapis.com/..."
+                  className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
+                <label className="block text-gray-300 font-semibold">
+                  Backup Link <span className="text-gray-400 font-normal">(Legacy link — Optional)</span>
+                </label>
+                <input
+                  type="url"
+                  value={tvShowForm.backupVideoUrl}
+                  onChange={(e) => setTvShowForm({ ...tvShowForm, backupVideoUrl: e.target.value })}
+                  placeholder="https://... or http://... backup episode link"
                   className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                 />
               </div>
@@ -4327,6 +4396,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     />
                   </label>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1">
+                  Backup Link <span className="text-gray-400 font-normal">(Legacy link — Optional)</span>
+                </label>
+                <input
+                  type="url"
+                  value={premiereForm.backupVideoUrl}
+                  onChange={(e) =>
+                    setPremiereForm({ ...premiereForm, backupVideoUrl: e.target.value })
+                  }
+                  placeholder="https://... or http://... backup stream if main premiere link fails"
+                  className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
+                />
               </div>
 
               <div>

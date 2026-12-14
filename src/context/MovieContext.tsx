@@ -260,6 +260,7 @@ interface MovieContextType {
     artist: string;
     thumbnailUrl: string;
     videoUrl: string;
+    backupVideoUrl?: string;
     category: MusicCategory;
     duration: string;
   }) => Promise<void>;
@@ -271,6 +272,7 @@ interface MovieContextType {
     posterUrl: string;
     backdropUrl?: string;
     videoUrl: string;
+    backupVideoUrl?: string;
     vjName?: string;
     genre?: string;
     duration?: string;
@@ -288,6 +290,7 @@ interface MovieContextType {
     episodeNumber: number;
     episodeTitle: string;
     videoUrl: string;
+    backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
   }) => Promise<void>;
@@ -824,6 +827,11 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             (typeof data.video_url === 'string' && data.video_url) ||
             (typeof data.url === 'string' && data.url) ||
             '';
+          const backupVideoUrl =
+            (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
+            (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
+            (typeof data.legacyVideoUrl === 'string' && data.legacyVideoUrl.trim()) ||
+            '';
           const trailerUrl =
             (typeof data.trailerUrl === 'string' && data.trailerUrl.trim()) ||
             (typeof data.trailerURL === 'string' && data.trailerURL.trim()) ||
@@ -874,6 +882,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             director: typeof data.director === 'string' ? data.director : '',
             cast: Array.isArray(data.cast) ? (data.cast as string[]) : [],
             videoUrl: videoUrl.trim(),
+            backupVideoUrl: backupVideoUrl || undefined,
             trailerUrl: trailerUrl || undefined,
             fileSizeMb: typeof data.fileSizeMb === 'number' ? data.fileSizeMb : 450,
             isTrending: Boolean(data.isTrending),
@@ -1068,6 +1077,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             artist: typeof data.artist === 'string' && data.artist.trim() ? data.artist.trim() : 'Unknown Artist',
             thumbnailUrl: typeof data.thumbnailUrl === 'string' ? data.thumbnailUrl : '',
             videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : '',
+            backupVideoUrl:
+              (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
+              (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
+              undefined,
             category,
             duration: typeof data.duration === 'string' && data.duration.trim() ? data.duration.trim() : '3:30',
             viewsCount: rawViews,
@@ -1125,6 +1138,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             posterUrl: typeof data.posterUrl === 'string' ? data.posterUrl.trim() : '',
             backdropUrl: typeof data.backdropUrl === 'string' ? data.backdropUrl.trim() : '',
             videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl.trim() : '',
+            backupVideoUrl:
+              (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
+              (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
+              undefined,
             vjName: typeof data.vjName === 'string' ? data.vjName.trim() : undefined,
             genre: typeof data.genre === 'string' ? data.genre.trim() : undefined,
             duration: typeof data.duration === 'string' && data.duration.trim() ? data.duration.trim() : `${Math.floor(durationMinutes / 60)}h ${String(durationMinutes % 60).padStart(2, '0')}m`,
@@ -2006,6 +2023,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       movieId: movie.id,
       title: movie.title,
       videoUrl: movie.videoUrl,
+      backupVideoUrl: movie.backupVideoUrl,
       posterUrl: movie.posterUrl,
       backdropUrl: movie.backdropUrl,
       year: movie.year,
@@ -2087,6 +2105,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       seasonNumber,
       episodeNumber: episode.episodeNumber,
       videoUrl: episode.videoUrl,
+      backupVideoUrl: episode.backupVideoUrl,
       posterUrl: episode.thumbnailUrl || show.posterUrl,
       backdropUrl: show.backdropUrl,
       year: show.year,
@@ -2122,6 +2141,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       musicCategory: video.category,
       duration: video.duration,
       videoUrl: video.videoUrl,
+      backupVideoUrl: video.backupVideoUrl,
       posterUrl: video.thumbnailUrl,
       backdropUrl: video.thumbnailUrl,
       quality: 'HD Music',
@@ -2217,6 +2237,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       description: premiere.description,
       duration: premiere.duration,
       videoUrl: cleanUrl,
+      backupVideoUrl: premiere.backupVideoUrl,
       posterUrl: premiere.posterUrl,
       backdropUrl: premiere.backdropUrl || premiere.posterUrl,
       quality: 'HD FREE',
@@ -2308,6 +2329,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         movieId: item.itemId,
         title: item.title,
         videoUrl: targetMovie?.videoUrl || item.videoUrl,
+        backupVideoUrl: targetMovie?.backupVideoUrl,
         posterUrl: targetMovie?.posterUrl || item.thumbnailUrl,
         backdropUrl: targetMovie?.backdropUrl || item.backdropUrl,
         year: targetMovie?.year,
@@ -2322,6 +2344,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           s.id === item.itemId ||
           s.seasons?.some((sn) => sn.episodes?.some((ep) => ep.id === item.itemId))
       );
+      const matchedEp = targetShow?.seasons
+        ?.flatMap((sn) => sn.episodes || [])
+        .find((ep) => ep.id === item.itemId);
       const track = item.vjTrackId
         ? targetShow?.vjTracks?.find((t) => t.id === item.vjTrackId)
         : targetShow?.vjTracks?.find((t) => t.isDefault) || targetShow?.vjTracks?.[0];
@@ -2337,7 +2362,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         showTitle: item.showTitle,
         seasonNumber: item.seasonNumber,
         episodeNumber: item.episodeNumber,
-        videoUrl: item.videoUrl,
+        videoUrl: matchedEp?.videoUrl || item.videoUrl,
+        backupVideoUrl: matchedEp?.backupVideoUrl,
         posterUrl: item.thumbnailUrl,
         backdropUrl: item.backdropUrl,
         year: targetShow?.year,
@@ -2903,6 +2929,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       posterUrl: movieData.posterUrl.trim(),
       backdropUrl: (movieData.backdropUrl || movieData.posterUrl).trim(),
       videoUrl: movieData.videoUrl.trim(),
+      backupVideoUrl: (movieData.backupVideoUrl || '').trim(),
       trailerUrl: (movieData.trailerUrl || '').trim(),
       year: Number(movieData.year) || new Date().getFullYear(),
       rating: 0,
@@ -2959,6 +2986,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         posterUrl: updatedMovie.posterUrl.trim(),
         backdropUrl: (updatedMovie.backdropUrl || updatedMovie.posterUrl).trim(),
         videoUrl: updatedMovie.videoUrl.trim(),
+        backupVideoUrl: (updatedMovie.backupVideoUrl || '').trim(),
         trailerUrl: (updatedMovie.trailerUrl || '').trim(),
         year: Number(updatedMovie.year),
         duration: updatedMovie.duration,
@@ -3010,6 +3038,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     artist: string;
     thumbnailUrl: string;
     videoUrl: string;
+    backupVideoUrl?: string;
     category: MusicCategory;
     duration: string;
   }) => {
@@ -3026,6 +3055,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       artist: videoData.artist.trim(),
       thumbnailUrl: videoData.thumbnailUrl.trim(),
       videoUrl: videoData.videoUrl.trim(),
+      backupVideoUrl: (videoData.backupVideoUrl || '').trim(),
       category: videoData.category || 'Ugandan',
       duration: videoData.duration.trim() || '3:30',
       viewsCount: 0,
@@ -3064,6 +3094,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         artist: updatedVideo.artist.trim(),
         thumbnailUrl: updatedVideo.thumbnailUrl.trim(),
         videoUrl: updatedVideo.videoUrl.trim(),
+        backupVideoUrl: (updatedVideo.backupVideoUrl || '').trim(),
         category: updatedVideo.category,
         duration: updatedVideo.duration.trim() || '3:30',
       });
@@ -3105,6 +3136,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     posterUrl: string;
     backdropUrl?: string;
     videoUrl: string;
+    backupVideoUrl?: string;
     vjName?: string;
     genre?: string;
     duration?: string;
@@ -3127,6 +3159,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       posterUrl: premiereData.posterUrl.trim(),
       backdropUrl: (premiereData.backdropUrl || premiereData.posterUrl).trim(),
       videoUrl: premiereData.videoUrl.trim(),
+      backupVideoUrl: (premiereData.backupVideoUrl || '').trim(),
       vjName: (premiereData.vjName || '').trim(),
       genre: (premiereData.genre || 'Ugandan Hits').trim(),
       duration:
@@ -3169,6 +3202,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         posterUrl: updatedPremiere.posterUrl.trim(),
         backdropUrl: (updatedPremiere.backdropUrl || updatedPremiere.posterUrl).trim(),
         videoUrl: updatedPremiere.videoUrl.trim(),
+        backupVideoUrl: (updatedPremiere.backupVideoUrl || '').trim(),
         vjName: (updatedPremiere.vjName || '').trim(),
         genre: (updatedPremiere.genre || 'Ugandan Hits').trim(),
         duration:
@@ -3213,6 +3247,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     episodeNumber: number;
     episodeTitle: string;
     videoUrl: string;
+    backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
   }) => {
@@ -3238,6 +3273,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       duration: params.duration || '42m',
       thumbnailUrl: params.posterUrl || '',
       videoUrl: params.videoUrl.trim(),
+      backupVideoUrl: (params.backupVideoUrl || '').trim() || undefined,
       synopsis: params.synopsis || `Episode ${params.episodeNumber} of ${normalizedTitle}`,
       fileSizeMb: 240
     };
