@@ -615,7 +615,7 @@ async function startServer() {
     }
   });
 
-  app.all(['/api/video-proxy', '/.netlify/functions/video-proxy'], async (req: Request, res: Response) => {
+  app.all(['/proxy', '/api/video-proxy', '/.netlify/functions/video-proxy'], async (req: Request, res: Response) => {
     const reqAbortController = new AbortController();
     req.on('close', () => {
       if (!res.writableEnded) {

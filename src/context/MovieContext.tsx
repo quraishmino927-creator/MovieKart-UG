@@ -79,6 +79,19 @@ import {
 } from '../types';
 import { resolvePremiereStatus } from '../lib/premieres';
 
+function formatFirebaseError(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const errObj = error as { code?: unknown; message?: unknown };
+    const code = typeof errObj.code === 'string' && errObj.code.trim() ? errObj.code.trim() : '';
+    const message = typeof errObj.message === 'string' && errObj.message.trim() ? errObj.message.trim() : '';
+    if (code && message) return `${code}: ${message}`;
+    if (code) return code;
+    if (message) return message;
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return String(error || 'Unknown Firestore error');
+}
+
 interface MovieContextType {
   contentMode: ContentMode;
   setContentMode: (mode: ContentMode) => void;
@@ -263,6 +276,9 @@ interface MovieContextType {
     link480p?: string;
     link720p?: string;
     link1080p?: string;
+    downloadLink480p?: string;
+    downloadLink720p?: string;
+    downloadLink1080p?: string;
     backupVideoUrl?: string;
     category: MusicCategory;
     duration: string;
@@ -278,6 +294,9 @@ interface MovieContextType {
     link480p?: string;
     link720p?: string;
     link1080p?: string;
+    downloadLink480p?: string;
+    downloadLink720p?: string;
+    downloadLink1080p?: string;
     backupVideoUrl?: string;
     vjName?: string;
     genre?: string;
@@ -291,6 +310,8 @@ interface MovieContextType {
   addEpisodeToShow: (params: {
     showTitle: string;
     posterUrl?: string;
+    year?: number;
+    description?: string;
     trailerUrl?: string;
     seasonNumber: number;
     episodeNumber: number;
@@ -299,10 +320,15 @@ interface MovieContextType {
     link480p?: string;
     link720p?: string;
     link1080p?: string;
+    downloadMkvUrl?: string;
+    downloadLink480p?: string;
+    downloadLink720p?: string;
+    downloadLink1080p?: string;
     backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
   }) => Promise<void>;
+  updateTVShow: (show: TVShow) => Promise<void>;
   deleteTVShow: (showId: string) => Promise<void>;
   openLiveChannel: (channel: LiveTVChannel) => void;
   closeLiveChannel: () => void;
@@ -827,34 +853,56 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             (typeof data.synopsis === 'string' && data.synopsis) ||
             '';
           const posterUrl =
-            (typeof data.posterUrl === 'string' && data.posterUrl) ||
             (typeof data.poster === 'string' && data.poster) ||
+            (typeof data.posterUrl === 'string' && data.posterUrl) ||
             '';
-          const videoUrl =
-            (typeof data.videoUrl === 'string' && data.videoUrl) ||
-            (typeof data.videoURL === 'string' && data.videoURL) ||
-            (typeof data.video_url === 'string' && data.video_url) ||
-            (typeof data.url === 'string' && data.url) ||
-            '';
-          const backupVideoUrl =
-            (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
-            (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
-            (typeof data.legacyVideoUrl === 'string' && data.legacyVideoUrl.trim()) ||
-            '';
+          const rawQualities =
+            data.qualities && typeof data.qualities === 'object' && !Array.isArray(data.qualities)
+              ? (data.qualities as Record<string, unknown>)
+              : {};
           const link480p =
+            (typeof rawQualities['480p'] === 'string' && rawQualities['480p'].trim()) ||
             (typeof data['480pLink'] === 'string' && data['480pLink'].trim()) ||
             (typeof data.link480p === 'string' && data.link480p.trim()) ||
             (typeof data.videoUrl480p === 'string' && data.videoUrl480p.trim()) ||
             '';
           const link720p =
+            (typeof rawQualities['720p'] === 'string' && rawQualities['720p'].trim()) ||
             (typeof data['720pLink'] === 'string' && data['720pLink'].trim()) ||
             (typeof data.link720p === 'string' && data.link720p.trim()) ||
             (typeof data.videoUrl720p === 'string' && data.videoUrl720p.trim()) ||
             '';
           const link1080p =
+            (typeof rawQualities['1080p'] === 'string' && rawQualities['1080p'].trim()) ||
             (typeof data['1080pLink'] === 'string' && data['1080pLink'].trim()) ||
             (typeof data.link1080p === 'string' && data.link1080p.trim()) ||
             (typeof data.videoUrl1080p === 'string' && data.videoUrl1080p.trim()) ||
+            '';
+          const downloadLink480p =
+            (typeof data.downloadLink480p === 'string' && data.downloadLink480p.trim()) || '';
+          const downloadLink720p =
+            (typeof data.downloadLink720p === 'string' && data.downloadLink720p.trim()) || '';
+          const downloadLink1080p =
+            (typeof data.downloadLink1080p === 'string' && data.downloadLink1080p.trim()) || '';
+          const downloadMkvUrl =
+            (typeof data.downloadMkvUrl === 'string' && data.downloadMkvUrl.trim()) ||
+            downloadLink720p ||
+            downloadLink480p ||
+            downloadLink1080p ||
+            '';
+          const videoUrl =
+            (typeof data.videoUrl === 'string' && data.videoUrl.trim()) ||
+            (typeof data.videoURL === 'string' && data.videoURL.trim()) ||
+            (typeof data.video_url === 'string' && data.video_url.trim()) ||
+            (typeof data.url === 'string' && data.url.trim()) ||
+            link720p ||
+            link480p ||
+            link1080p ||
+            '';
+          const backupVideoUrl =
+            (typeof data.backupVideoUrl === 'string' && data.backupVideoUrl.trim()) ||
+            (typeof data.backupLink === 'string' && data.backupLink.trim()) ||
+            (typeof data.legacyVideoUrl === 'string' && data.legacyVideoUrl.trim()) ||
             '';
           const trailerUrl =
             (typeof data.trailerUrl === 'string' && data.trailerUrl.trim()) ||
@@ -898,6 +946,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             userRating: activeRaterKey ? ratingsByUser[activeRaterKey] : undefined,
             ageRating: (typeof data.ageRating === 'string' ? data.ageRating : '16+') as Movie['ageRating'],
             quality: (typeof data.quality === 'string' ? data.quality : '1080p FHD') as Movie['quality'],
+            poster: posterUrl,
             posterUrl,
             backdropUrl:
               (typeof data.backdropUrl === 'string' && data.backdropUrl) || posterUrl,
@@ -905,10 +954,19 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             synopsis: descriptionText,
             director: typeof data.director === 'string' ? data.director : '',
             cast: Array.isArray(data.cast) ? (data.cast as string[]) : [],
-            videoUrl: videoUrl.trim(),
+            videoUrl,
+            qualities: {
+              '480p': link480p,
+              '720p': link720p,
+              '1080p': link1080p,
+            },
             link480p: link480p || undefined,
             link720p: link720p || undefined,
             link1080p: link1080p || undefined,
+            downloadMkvUrl: downloadMkvUrl || undefined,
+            downloadLink480p: downloadLink480p || undefined,
+            downloadLink720p: downloadLink720p || undefined,
+            downloadLink1080p: downloadLink1080p || undefined,
             backupVideoUrl: backupVideoUrl || undefined,
             trailerUrl: trailerUrl || undefined,
             fileSizeMb: typeof data.fileSizeMb === 'number' ? data.fileSizeMb : 450,
@@ -936,11 +994,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       (error) => {
         const info = buildFirestoreErrorInfo(error, OperationType.LIST, 'movies');
         console.error('Firestore Movies Error:', JSON.stringify(info));
-        setFirestoreError(
-          error instanceof Error
-            ? error.message
-            : 'Unable to load movies from Firestore. Check Firestore rules.'
-        );
+        setFirestoreError(formatFirebaseError(error));
         setMovies([]);
         setMoviesLoading(false);
       }
@@ -969,6 +1023,14 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             typeof data.viewsCount === 'number' && Number.isFinite(data.viewsCount) && data.viewsCount > 0
               ? Math.floor(data.viewsCount)
               : 0;
+          const showPoster =
+            (typeof data.poster === 'string' && data.poster) ||
+            (typeof data.posterUrl === 'string' && data.posterUrl) ||
+            '';
+          const showDesc =
+            (typeof data.description === 'string' && data.description) ||
+            (typeof data.synopsis === 'string' && data.synopsis) ||
+            '';
 
           return {
             id: docSnap.id,
@@ -982,11 +1044,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             userRating: activeRaterKey ? ratingsByUser[activeRaterKey] : undefined,
             ageRating: (typeof data.ageRating === 'string' ? data.ageRating : '16+') as TVShow['ageRating'],
             quality: (typeof data.quality === 'string' ? data.quality : '1080p FHD') as TVShow['quality'],
-            posterUrl: typeof data.posterUrl === 'string' ? data.posterUrl : '',
+            poster: showPoster,
+            posterUrl: showPoster,
             backdropUrl:
-              (typeof data.backdropUrl === 'string' && data.backdropUrl) ||
-              (typeof data.posterUrl === 'string' ? data.posterUrl : ''),
-            synopsis: typeof data.synopsis === 'string' ? data.synopsis : '',
+              (typeof data.backdropUrl === 'string' && data.backdropUrl) || showPoster,
+            description: showDesc,
+            synopsis: showDesc,
             creator: typeof data.creator === 'string' ? data.creator : 'MovieKart UG',
             cast: Array.isArray(data.cast) ? (data.cast as string[]) : [],
             isTrending: Boolean(data.isTrending),
@@ -997,25 +1060,53 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               ? (data.seasons as TVShow['seasons']).map((sn) => ({
                   ...sn,
                   episodes: Array.isArray(sn.episodes)
-                    ? sn.episodes.map((ep) => {
+                    ? sn.episodes.map((ep, idx) => {
                         const rawEp = ep as unknown as Record<string, unknown>;
+                        const rawEpQual =
+                          rawEp.qualities && typeof rawEp.qualities === 'object' && !Array.isArray(rawEp.qualities)
+                            ? (rawEp.qualities as Record<string, unknown>)
+                            : {};
                         const ep480 =
+                          (typeof rawEpQual['480p'] === 'string' && rawEpQual['480p'].trim()) ||
                           (typeof rawEp['480pLink'] === 'string' && rawEp['480pLink'].trim()) ||
                           (typeof rawEp.link480p === 'string' && rawEp.link480p.trim()) ||
                           undefined;
                         const ep720 =
+                          (typeof rawEpQual['720p'] === 'string' && rawEpQual['720p'].trim()) ||
                           (typeof rawEp['720pLink'] === 'string' && rawEp['720pLink'].trim()) ||
                           (typeof rawEp.link720p === 'string' && rawEp.link720p.trim()) ||
                           undefined;
                         const ep1080 =
+                          (typeof rawEpQual['1080p'] === 'string' && rawEpQual['1080p'].trim()) ||
                           (typeof rawEp['1080pLink'] === 'string' && rawEp['1080pLink'].trim()) ||
                           (typeof rawEp.link1080p === 'string' && rawEp.link1080p.trim()) ||
                           undefined;
+                        const epDlMkv =
+                          (typeof rawEp.downloadMkvUrl === 'string' && rawEp.downloadMkvUrl.trim()) ||
+                          (typeof rawEp.downloadLink720p === 'string' && rawEp.downloadLink720p.trim()) ||
+                          (typeof rawEp.downloadLink480p === 'string' && rawEp.downloadLink480p.trim()) ||
+                          (typeof rawEp.downloadLink1080p === 'string' && rawEp.downloadLink1080p.trim()) ||
+                          undefined;
+                        const epVideoUrl =
+                          (typeof rawEp.videoUrl === 'string' && rawEp.videoUrl.trim()) ||
+                          ep720 ||
+                          ep480 ||
+                          ep1080 ||
+                          '';
                         return {
                           ...ep,
+                          id: ep.id || `ep_${docSnap.id}_s${sn.seasonNumber}_${ep.episodeNumber || idx + 1}`,
+                          thumbnailUrl: ep.thumbnailUrl || showPoster,
+                          videoUrl: epVideoUrl,
+                          qualities: {
+                            '480p': ep480 || '',
+                            '720p': ep720 || '',
+                            '1080p': ep1080 || '',
+                          },
                           link480p: ep480,
                           link720p: ep720,
                           link1080p: ep1080,
+                          downloadMkvUrl: epDlMkv,
                         };
                       })
                     : [],
@@ -2101,12 +2192,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       movieId: movie.id,
       title: movie.title,
       videoUrl: movie.videoUrl,
-      link480p: movie.link480p,
-      link720p: movie.link720p,
-      link1080p: movie.link1080p,
+      link480p: movie.link480p || movie.qualities?.['480p'],
+      link720p: movie.link720p || movie.qualities?.['720p'],
+      link1080p: movie.link1080p || movie.qualities?.['1080p'],
+      downloadMkvUrl: movie.downloadMkvUrl,
+      downloadLink480p: movie.downloadLink480p,
+      downloadLink720p: movie.downloadLink720p,
+      downloadLink1080p: movie.downloadLink1080p,
       backupVideoUrl: movie.backupVideoUrl,
-      posterUrl: movie.posterUrl,
+      posterUrl: movie.posterUrl || movie.poster || '',
       backdropUrl: movie.backdropUrl,
+      description: movie.description || movie.synopsis,
       year: movie.year,
       quality: movie.quality,
       vjTracks: movie.vjTracks,
@@ -2186,12 +2282,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       seasonNumber,
       episodeNumber: episode.episodeNumber,
       videoUrl: episode.videoUrl,
-      link480p: episode.link480p,
-      link720p: episode.link720p,
-      link1080p: episode.link1080p,
+      link480p: episode.link480p || episode.qualities?.['480p'],
+      link720p: episode.link720p || episode.qualities?.['720p'],
+      link1080p: episode.link1080p || episode.qualities?.['1080p'],
+      downloadMkvUrl: episode.downloadMkvUrl,
+      downloadLink480p: episode.downloadLink480p,
+      downloadLink720p: episode.downloadLink720p,
+      downloadLink1080p: episode.downloadLink1080p,
       backupVideoUrl: episode.backupVideoUrl,
-      posterUrl: episode.thumbnailUrl || show.posterUrl,
+      posterUrl: episode.thumbnailUrl || show.posterUrl || show.poster || '',
       backdropUrl: show.backdropUrl,
+      description: episode.synopsis || show.description || show.synopsis,
       year: show.year,
       quality: show.quality,
       vjTracks: show.vjTracks,
@@ -2228,6 +2329,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       link480p: video.link480p,
       link720p: video.link720p,
       link1080p: video.link1080p,
+      downloadLink480p: video.downloadLink480p,
+      downloadLink720p: video.downloadLink720p,
+      downloadLink1080p: video.downloadLink1080p,
       backupVideoUrl: video.backupVideoUrl,
       posterUrl: video.thumbnailUrl,
       backdropUrl: video.thumbnailUrl,
@@ -2327,6 +2431,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       link480p: premiere.link480p,
       link720p: premiere.link720p,
       link1080p: premiere.link1080p,
+      downloadLink480p: premiere.downloadLink480p,
+      downloadLink720p: premiere.downloadLink720p,
+      downloadLink1080p: premiere.downloadLink1080p,
       backupVideoUrl: premiere.backupVideoUrl,
       posterUrl: premiere.posterUrl,
       backdropUrl: premiere.backdropUrl || premiere.posterUrl,
@@ -2419,9 +2526,13 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         movieId: item.itemId,
         title: item.title,
         videoUrl: targetMovie?.videoUrl || item.videoUrl,
-        link480p: targetMovie?.link480p,
-        link720p: targetMovie?.link720p,
-        link1080p: targetMovie?.link1080p,
+        link480p: targetMovie?.link480p || targetMovie?.qualities?.['480p'],
+        link720p: targetMovie?.link720p || targetMovie?.qualities?.['720p'],
+        link1080p: targetMovie?.link1080p || targetMovie?.qualities?.['1080p'],
+        downloadMkvUrl: targetMovie?.downloadMkvUrl,
+        downloadLink480p: targetMovie?.downloadLink480p,
+        downloadLink720p: targetMovie?.downloadLink720p,
+        downloadLink1080p: targetMovie?.downloadLink1080p,
         backupVideoUrl: targetMovie?.backupVideoUrl,
         posterUrl: targetMovie?.posterUrl || item.thumbnailUrl,
         backdropUrl: targetMovie?.backdropUrl || item.backdropUrl,
@@ -2456,9 +2567,13 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         seasonNumber: item.seasonNumber,
         episodeNumber: item.episodeNumber,
         videoUrl: matchedEp?.videoUrl || item.videoUrl,
-        link480p: matchedEp?.link480p,
-        link720p: matchedEp?.link720p,
-        link1080p: matchedEp?.link1080p,
+        link480p: matchedEp?.link480p || matchedEp?.qualities?.['480p'],
+        link720p: matchedEp?.link720p || matchedEp?.qualities?.['720p'],
+        link1080p: matchedEp?.link1080p || matchedEp?.qualities?.['1080p'],
+        downloadMkvUrl: matchedEp?.downloadMkvUrl,
+        downloadLink480p: matchedEp?.downloadLink480p,
+        downloadLink720p: matchedEp?.downloadLink720p,
+        downloadLink1080p: matchedEp?.downloadLink1080p,
         backupVideoUrl: matchedEp?.backupVideoUrl,
         posterUrl: item.thumbnailUrl,
         backdropUrl: item.backdropUrl,
@@ -2996,11 +3111,32 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   // Firestore Movie CRUD (Admin & Poster, with ownership tracking & RBAC)
   const addMovie = async (movieData: Omit<Movie, 'id'>) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to add movies.');
-      throw new Error('Staff authentication required');
+      const msg = 'auth/unauthenticated: Staff sign-in required to add movies.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
+    const cleanTitle = (movieData.title || '').trim();
+    const cleanPoster = (movieData.posterUrl || movieData.poster || '').trim();
     const descriptionText = (movieData.description || movieData.synopsis || '').trim();
+    const q480 = (movieData.link480p || movieData.qualities?.['480p'] || '').trim();
+    const q720 = (movieData.link720p || movieData.qualities?.['720p'] || '').trim();
+    const q1080 = (movieData.link1080p || movieData.qualities?.['1080p'] || '').trim();
+    const downloadMkvUrl = (
+      movieData.downloadMkvUrl ||
+      movieData.downloadLink720p ||
+      movieData.downloadLink480p ||
+      movieData.downloadLink1080p ||
+      ''
+    ).trim();
+    const resolvedVideoUrl = (movieData.videoUrl || q720 || q480 || q1080 || downloadMkvUrl || '').trim();
+
+    if (!cleanTitle || !cleanPoster || !descriptionText || !resolvedVideoUrl) {
+      const msg = 'validation/missing-fields: Title, Poster URL, Description, and at least one Video URL are required.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
     const vjTracks =
       movieData.vjTracks && movieData.vjTracks.length > 0
         ? movieData.vjTracks
@@ -3018,26 +3154,36 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const authorEmail = staffEmail || adminAuth.currentUser?.email?.toLowerCase() || '';
 
     const payload = {
-      title: movieData.title.trim(),
+      title: cleanTitle,
+      poster: cleanPoster,
+      posterUrl: cleanPoster,
+      backdropUrl: (movieData.backdropUrl || cleanPoster).trim(),
       description: descriptionText,
       synopsis: descriptionText,
-      genre: movieData.genre || 'Action',
-      posterUrl: movieData.posterUrl.trim(),
-      backdropUrl: (movieData.backdropUrl || movieData.posterUrl).trim(),
-      videoUrl: movieData.videoUrl.trim(),
-      link480p: (movieData.link480p || '').trim(),
-      link720p: (movieData.link720p || '').trim(),
-      link1080p: (movieData.link1080p || '').trim(),
+      year: Number(movieData.year) || new Date().getFullYear(),
+      qualities: {
+        '480p': q480,
+        '720p': q720,
+        '1080p': q1080,
+      },
+      link480p: q480,
+      link720p: q720,
+      link1080p: q1080,
+      downloadMkvUrl,
+      downloadLink480p: (movieData.downloadLink480p || '').trim(),
+      downloadLink720p: (movieData.downloadLink720p || downloadMkvUrl).trim(),
+      downloadLink1080p: (movieData.downloadLink1080p || '').trim(),
+      videoUrl: resolvedVideoUrl,
       backupVideoUrl: (movieData.backupVideoUrl || '').trim(),
       trailerUrl: (movieData.trailerUrl || '').trim(),
-      year: Number(movieData.year) || new Date().getFullYear(),
+      genre: movieData.genre || 'Action',
       rating: 0,
       rating5: 0,
       ratingsCount: 0,
       ratingsByUser: {},
       duration: movieData.duration || '1h 45m',
       ageRating: movieData.ageRating || '16+',
-      quality: movieData.quality || '1080p FHD',
+      quality: movieData.quality || '720p HD',
       director: movieData.director || '',
       cast: movieData.cast || [],
       fileSizeMb: Number(movieData.fileSizeMb) || 450,
@@ -3058,39 +3204,71 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.CREATE, 'movies');
       console.error('Firestore Add Movie Error:', JSON.stringify(info));
-      showToast('Failed to save movie to Firestore. Check permissions.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const updateMovie = async (updatedMovie: Movie) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to update movies.');
-      throw new Error('Staff authentication required');
+      const msg = 'auth/unauthenticated: Staff sign-in required to update movies.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     if (adminRole === 'Poster' && !isOwnedByCurrentStaff(updatedMovie)) {
-      showToast('Posters can only edit movies they posted.');
-      throw new Error('Permission denied');
+      const msg = 'permission-denied: Posters can only edit movies they posted.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
+    const cleanTitle = (updatedMovie.title || '').trim();
+    const cleanPoster = (updatedMovie.posterUrl || updatedMovie.poster || '').trim();
     const descriptionText = (updatedMovie.description || updatedMovie.synopsis || '').trim();
+    const q480 = (updatedMovie.link480p || updatedMovie.qualities?.['480p'] || '').trim();
+    const q720 = (updatedMovie.link720p || updatedMovie.qualities?.['720p'] || '').trim();
+    const q1080 = (updatedMovie.link1080p || updatedMovie.qualities?.['1080p'] || '').trim();
+    const downloadMkvUrl = (
+      updatedMovie.downloadMkvUrl ||
+      updatedMovie.downloadLink720p ||
+      updatedMovie.downloadLink480p ||
+      updatedMovie.downloadLink1080p ||
+      ''
+    ).trim();
+    const resolvedVideoUrl = (updatedMovie.videoUrl || q720 || q480 || q1080 || downloadMkvUrl || '').trim();
+
+    if (!cleanTitle || !cleanPoster || !descriptionText || !resolvedVideoUrl) {
+      const msg = 'validation/missing-fields: Title, Poster URL, Description, and at least one Video URL are required.';
+      showToast(msg);
+      throw new Error(msg);
+    }
 
     try {
       await updateDoc(doc(adminAuth.currentUser ? adminDb : db, 'movies', updatedMovie.id), {
-        title: updatedMovie.title.trim(),
+        title: cleanTitle,
+        poster: cleanPoster,
+        posterUrl: cleanPoster,
+        backdropUrl: (updatedMovie.backdropUrl || cleanPoster).trim(),
         description: descriptionText,
         synopsis: descriptionText,
-        genre: updatedMovie.genre,
-        posterUrl: updatedMovie.posterUrl.trim(),
-        backdropUrl: (updatedMovie.backdropUrl || updatedMovie.posterUrl).trim(),
-        videoUrl: updatedMovie.videoUrl.trim(),
-        link480p: (updatedMovie.link480p || '').trim(),
-        link720p: (updatedMovie.link720p || '').trim(),
-        link1080p: (updatedMovie.link1080p || '').trim(),
+        year: Number(updatedMovie.year) || new Date().getFullYear(),
+        qualities: {
+          '480p': q480,
+          '720p': q720,
+          '1080p': q1080,
+        },
+        link480p: q480,
+        link720p: q720,
+        link1080p: q1080,
+        downloadMkvUrl,
+        downloadLink480p: (updatedMovie.downloadLink480p || '').trim(),
+        downloadLink720p: (updatedMovie.downloadLink720p || downloadMkvUrl).trim(),
+        downloadLink1080p: (updatedMovie.downloadLink1080p || '').trim(),
+        videoUrl: resolvedVideoUrl,
         backupVideoUrl: (updatedMovie.backupVideoUrl || '').trim(),
         trailerUrl: (updatedMovie.trailerUrl || '').trim(),
-        year: Number(updatedMovie.year),
+        genre: updatedMovie.genre,
         duration: updatedMovie.duration,
         ageRating: updatedMovie.ageRating,
         quality: updatedMovie.quality,
@@ -3103,24 +3281,25 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         vjName: updatedMovie.vjTracks?.[0]?.name || updatedMovie.vjName || '',
         vjTracks: updatedMovie.vjTracks || [],
       });
-      showToast(`Updated "${updatedMovie.title}"`);
+      showToast(`Updated "${cleanTitle}"`);
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `movies/${updatedMovie.id}`);
       console.error('Firestore Update Movie Error:', JSON.stringify(info));
-      showToast('Failed to update movie in Firestore.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const deleteMovie = async (movieId: string) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to delete movies.');
+      showToast('auth/unauthenticated: Staff sign-in required to delete movies.');
       return;
     }
 
     const target = movies.find((m) => m.id === movieId);
     if (adminRole === 'Poster' && (!target || !isOwnedByCurrentStaff(target))) {
-      showToast('Posters cannot delete Admin movies.');
+      showToast('permission-denied: Posters cannot delete Admin movies.');
       return;
     }
 
@@ -3130,7 +3309,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `movies/${movieId}`);
       console.error('Firestore Delete Movie Error:', JSON.stringify(info));
-      showToast('Failed to delete movie from Firestore.');
+      showToast(formatFirebaseError(error));
     }
   };
 
@@ -3143,13 +3322,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     link480p?: string;
     link720p?: string;
     link1080p?: string;
+    downloadLink480p?: string;
+    downloadLink720p?: string;
+    downloadLink1080p?: string;
     backupVideoUrl?: string;
     category: MusicCategory;
     duration: string;
   }) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to add music videos.');
-      throw new Error('Staff authentication required');
+      const msg = 'auth/unauthenticated: Staff sign-in required to add music videos.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     const authorUid = adminAuth.currentUser?.uid || staffEmail || 'staff';
@@ -3163,6 +3346,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       link480p: (videoData.link480p || '').trim(),
       link720p: (videoData.link720p || '').trim(),
       link1080p: (videoData.link1080p || '').trim(),
+      downloadLink480p: (videoData.downloadLink480p || '').trim(),
+      downloadLink720p: (videoData.downloadLink720p || '').trim(),
+      downloadLink1080p: (videoData.downloadLink1080p || '').trim(),
       backupVideoUrl: (videoData.backupVideoUrl || '').trim(),
       category: videoData.category || 'Ugandan',
       duration: videoData.duration.trim() || '3:30',
@@ -3180,20 +3366,23 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.CREATE, 'musicVideos');
       console.error('Firestore Add Music Video Error:', JSON.stringify(info));
-      showToast('Failed to save music video to Firestore. Check permissions.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const updateMusicVideo = async (updatedVideo: MusicVideo) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to update music videos.');
-      throw new Error('Staff authentication required');
+      const msg = 'auth/unauthenticated: Staff sign-in required to update music videos.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     if (adminRole === 'Poster' && !isOwnedByCurrentStaff(updatedVideo)) {
-      showToast('Posters can only edit music videos they posted.');
-      throw new Error('Permission denied');
+      const msg = 'permission-denied: Posters can only edit music videos they posted.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     try {
@@ -3205,6 +3394,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         link480p: (updatedVideo.link480p || '').trim(),
         link720p: (updatedVideo.link720p || '').trim(),
         link1080p: (updatedVideo.link1080p || '').trim(),
+        downloadLink480p: (updatedVideo.downloadLink480p || '').trim(),
+        downloadLink720p: (updatedVideo.downloadLink720p || '').trim(),
+        downloadLink1080p: (updatedVideo.downloadLink1080p || '').trim(),
         backupVideoUrl: (updatedVideo.backupVideoUrl || '').trim(),
         category: updatedVideo.category,
         duration: updatedVideo.duration.trim() || '3:30',
@@ -3213,20 +3405,21 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `musicVideos/${updatedVideo.id}`);
       console.error('Firestore Update Music Video Error:', JSON.stringify(info));
-      showToast('Failed to update music video in Firestore.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const deleteMusicVideo = async (musicVideoId: string) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to delete music videos.');
+      showToast('auth/unauthenticated: Staff sign-in required to delete music videos.');
       return;
     }
 
     const target = musicVideos.find((mv) => mv.id === musicVideoId);
     if (adminRole === 'Poster' && (!target || !isOwnedByCurrentStaff(target))) {
-      showToast('Posters cannot delete Admin music videos.');
+      showToast('permission-denied: Posters cannot delete Admin music videos.');
       return;
     }
 
@@ -3236,7 +3429,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `musicVideos/${musicVideoId}`);
       console.error('Firestore Delete Music Video Error:', JSON.stringify(info));
-      showToast('Failed to delete music video from Firestore.');
+      showToast(formatFirebaseError(error));
     }
   };
 
@@ -3250,6 +3443,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     link480p?: string;
     link720p?: string;
     link1080p?: string;
+    downloadLink480p?: string;
+    downloadLink720p?: string;
+    downloadLink1080p?: string;
     backupVideoUrl?: string;
     vjName?: string;
     genre?: string;
@@ -3259,8 +3455,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     statusOverride?: PremiereStatusMode;
   }) => {
     if (!isAdminAuthenticated) {
-      showToast('Admin sign-in required to add premieres.');
-      throw new Error('Admin authentication required');
+      const msg = 'auth/unauthenticated: Admin sign-in required to add premieres.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     const authorUid = adminAuth.currentUser?.uid || staffEmail || 'admin';
@@ -3276,6 +3473,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       link480p: (premiereData.link480p || '').trim(),
       link720p: (premiereData.link720p || '').trim(),
       link1080p: (premiereData.link1080p || '').trim(),
+      downloadLink480p: (premiereData.downloadLink480p || '').trim(),
+      downloadLink720p: (premiereData.downloadLink720p || '').trim(),
+      downloadLink1080p: (premiereData.downloadLink1080p || '').trim(),
       backupVideoUrl: (premiereData.backupVideoUrl || '').trim(),
       vjName: (premiereData.vjName || '').trim(),
       genre: (premiereData.genre || 'Ugandan Hits').trim(),
@@ -3299,15 +3499,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.CREATE, 'premieres');
       console.error('Firestore Add Premiere Error:', JSON.stringify(info));
-      showToast('Failed to save premiere to Firestore. Check permissions.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const updatePremiere = async (updatedPremiere: Premiere) => {
     if (!isAdminAuthenticated) {
-      showToast('Admin sign-in required to update premieres.');
-      throw new Error('Admin authentication required');
+      const msg = 'auth/unauthenticated: Admin sign-in required to update premieres.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     const durationMinutes = Math.max(15, Math.floor(Number(updatedPremiere.durationMinutes) || 120));
@@ -3322,6 +3524,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         link480p: (updatedPremiere.link480p || '').trim(),
         link720p: (updatedPremiere.link720p || '').trim(),
         link1080p: (updatedPremiere.link1080p || '').trim(),
+        downloadLink480p: (updatedPremiere.downloadLink480p || '').trim(),
+        downloadLink720p: (updatedPremiere.downloadLink720p || '').trim(),
+        downloadLink1080p: (updatedPremiere.downloadLink1080p || '').trim(),
         backupVideoUrl: (updatedPremiere.backupVideoUrl || '').trim(),
         vjName: (updatedPremiere.vjName || '').trim(),
         genre: (updatedPremiere.genre || 'Ugandan Hits').trim(),
@@ -3337,14 +3542,15 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `premieres/${updatedPremiere.id}`);
       console.error('Firestore Update Premiere Error:', JSON.stringify(info));
-      showToast('Failed to update premiere in Firestore.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const deletePremiere = async (premiereId: string) => {
     if (!isAdminAuthenticated) {
-      showToast('Admin sign-in required to delete premieres.');
+      showToast('auth/unauthenticated: Admin sign-in required to delete premieres.');
       return;
     }
 
@@ -3354,14 +3560,57 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `premieres/${premiereId}`);
       console.error('Firestore Delete Premiere Error:', JSON.stringify(info));
-      showToast('Failed to delete premiere from Firestore.');
+      showToast(formatFirebaseError(error));
     }
   };
+
+  const sanitizeSeasonsForFirestore = (seasons: TVShow['seasons'], fallbackPoster: string) =>
+    seasons.map((sn) => ({
+      seasonNumber: Number(sn.seasonNumber) || 1,
+      title: sn.title || `Season ${Number(sn.seasonNumber) || 1}`,
+      episodes: (sn.episodes || []).map((ep) => {
+        const q480 = (ep.link480p || ep.qualities?.['480p'] || '').trim();
+        const q720 = (ep.link720p || ep.qualities?.['720p'] || '').trim();
+        const q1080 = (ep.link1080p || ep.qualities?.['1080p'] || '').trim();
+        const dlMkv = (
+          ep.downloadMkvUrl ||
+          ep.downloadLink720p ||
+          ep.downloadLink480p ||
+          ep.downloadLink1080p ||
+          ''
+        ).trim();
+        return {
+          id: ep.id || `ep_${Date.now()}_${ep.episodeNumber}`,
+          episodeNumber: Number(ep.episodeNumber) || 1,
+          title: (ep.title || '').trim(),
+          duration: (ep.duration || '42m').trim(),
+          thumbnailUrl: (ep.thumbnailUrl || fallbackPoster || '').trim(),
+          videoUrl: (ep.videoUrl || q720 || q480 || q1080 || dlMkv || '').trim(),
+          qualities: {
+            '480p': q480,
+            '720p': q720,
+            '1080p': q1080,
+          },
+          link480p: q480,
+          link720p: q720,
+          link1080p: q1080,
+          downloadMkvUrl: dlMkv,
+          downloadLink480p: (ep.downloadLink480p || '').trim(),
+          downloadLink720p: (ep.downloadLink720p || dlMkv).trim(),
+          downloadLink1080p: (ep.downloadLink1080p || '').trim(),
+          backupVideoUrl: (ep.backupVideoUrl || '').trim(),
+          synopsis: (ep.synopsis || '').trim(),
+          fileSizeMb: Number(ep.fileSizeMb) || 240,
+        };
+      }),
+    }));
 
   // Firestore TV Show CRUD (Admin & Poster with ownership checks)
   const addEpisodeToShow = async (params: {
     showTitle: string;
     posterUrl?: string;
+    year?: number;
+    description?: string;
     trailerUrl?: string;
     seasonNumber: number;
     episodeNumber: number;
@@ -3370,23 +3619,49 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     link480p?: string;
     link720p?: string;
     link1080p?: string;
+    downloadMkvUrl?: string;
+    downloadLink480p?: string;
+    downloadLink720p?: string;
+    downloadLink1080p?: string;
     backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
   }) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required to add TV episodes.');
-      throw new Error('Staff authentication required');
+      const msg = 'auth/unauthenticated: Staff sign-in required to add TV episodes.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     const normalizedTitle = params.showTitle.trim();
+    const cleanPoster = (params.posterUrl || '').trim();
+    const cleanDesc = (params.description || params.synopsis || '').trim();
+    const q480 = (params.link480p || '').trim();
+    const q720 = (params.link720p || '').trim();
+    const q1080 = (params.link1080p || '').trim();
+    const dlMkv = (
+      params.downloadMkvUrl ||
+      params.downloadLink720p ||
+      params.downloadLink480p ||
+      params.downloadLink1080p ||
+      ''
+    ).trim();
+    const resolvedEpVideoUrl = (params.videoUrl || q720 || q480 || q1080 || dlMkv || '').trim();
+
+    if (!normalizedTitle || !cleanPoster || !params.episodeTitle.trim() || !resolvedEpVideoUrl) {
+      const msg = 'validation/missing-fields: Show Title, Poster URL, Episode Title, and Episode Video URL are required.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
     const existingShow = tvShows.find(
       (s) => s.title.toLowerCase() === normalizedTitle.toLowerCase()
     );
 
     if (existingShow && adminRole === 'Poster' && !isOwnedByCurrentStaff(existingShow)) {
-      showToast('Posters can only edit TV Shows they posted.');
-      throw new Error('Permission denied');
+      const msg = 'permission-denied: Posters can only edit TV Shows they posted.';
+      showToast(msg);
+      throw new Error(msg);
     }
 
     const newEp: Episode = {
@@ -3394,13 +3669,22 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       episodeNumber: Number(params.episodeNumber),
       title: params.episodeTitle.trim(),
       duration: params.duration || '42m',
-      thumbnailUrl: params.posterUrl || '',
-      videoUrl: params.videoUrl.trim(),
-      link480p: (params.link480p || '').trim() || undefined,
-      link720p: (params.link720p || '').trim() || undefined,
-      link1080p: (params.link1080p || '').trim() || undefined,
-      backupVideoUrl: (params.backupVideoUrl || '').trim() || undefined,
-      synopsis: params.synopsis || `Episode ${params.episodeNumber} of ${normalizedTitle}`,
+      thumbnailUrl: cleanPoster,
+      videoUrl: resolvedEpVideoUrl,
+      qualities: {
+        '480p': q480,
+        '720p': q720,
+        '1080p': q1080,
+      },
+      link480p: q480,
+      link720p: q720,
+      link1080p: q1080,
+      downloadMkvUrl: dlMkv,
+      downloadLink480p: (params.downloadLink480p || '').trim(),
+      downloadLink720p: (params.downloadLink720p || dlMkv).trim(),
+      downloadLink1080p: (params.downloadLink1080p || '').trim(),
+      backupVideoUrl: (params.backupVideoUrl || '').trim(),
+      synopsis: (params.synopsis || cleanDesc || `Episode ${params.episodeNumber} of ${normalizedTitle}`).trim(),
       fileSizeMb: 240
     };
 
@@ -3436,18 +3720,29 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         }
 
         const updatePayload: Record<string, unknown> = {
-          seasons: updatedSeasons,
+          poster: cleanPoster || existingShow.posterUrl,
+          posterUrl: cleanPoster || existingShow.posterUrl,
+          backdropUrl: cleanPoster || existingShow.backdropUrl || existingShow.posterUrl,
+          seasons: sanitizeSeasonsForFirestore(updatedSeasons, cleanPoster || existingShow.posterUrl),
         };
+        if (params.year) {
+          updatePayload.year = Number(params.year);
+        }
+        if (cleanDesc) {
+          updatePayload.description = cleanDesc;
+          updatePayload.synopsis = cleanDesc;
+        }
         if (params.trailerUrl !== undefined && params.trailerUrl.trim()) {
           updatePayload.trailerUrl = params.trailerUrl.trim();
         }
         await updateDoc(doc(targetDb, 'tvshows', existingShow.id), updatePayload);
-        showToast(`Added Season ${params.seasonNumber} Ep ${params.episodeNumber} to "${existingShow.title}"`);
+        showToast(`Saved Season ${params.seasonNumber} Ep ${params.episodeNumber} to "${existingShow.title}"`);
       } else {
+        const showSummary = cleanDesc || `Series: ${normalizedTitle}`;
         const newShowPayload = {
           title: normalizedTitle,
           genre: 'Drama',
-          year: new Date().getFullYear(),
+          year: Number(params.year) || new Date().getFullYear(),
           rating: 0,
           rating5: 0,
           ratingsCount: 0,
@@ -3455,10 +3750,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           viewsCount: 0,
           trailerUrl: (params.trailerUrl || '').trim(),
           ageRating: '16+',
-          quality: '1080p FHD',
-          posterUrl: params.posterUrl || '',
-          backdropUrl: params.posterUrl || '',
-          synopsis: params.synopsis || `Series: ${normalizedTitle}`,
+          quality: '720p HD',
+          poster: cleanPoster,
+          posterUrl: cleanPoster,
+          backdropUrl: cleanPoster,
+          description: showSummary,
+          synopsis: showSummary,
           creator: 'MovieKart UG',
           cast: [],
           isTrending: true,
@@ -3472,13 +3769,16 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               commentaryQuotes: ['MovieKart UG Series!']
             }
           ],
-          seasons: [
-            {
-              seasonNumber: Number(params.seasonNumber),
-              title: `Season ${params.seasonNumber}`,
-              episodes: [newEp]
-            }
-          ],
+          seasons: sanitizeSeasonsForFirestore(
+            [
+              {
+                seasonNumber: Number(params.seasonNumber),
+                title: `Season ${params.seasonNumber}`,
+                episodes: [newEp]
+              }
+            ],
+            cleanPoster
+          ),
           createdAt: serverTimestamp(),
           createdBy: authorUid,
           createdByEmail: authorEmail,
@@ -3489,19 +3789,64 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.WRITE, 'tvshows');
       console.error('Firestore TV Show Error:', JSON.stringify(info));
-      showToast('Failed to save TV show to Firestore.');
-      throw error;
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
+    }
+  };
+
+  const updateTVShow = async (updatedShow: TVShow) => {
+    if (!isAdminAuthenticated) {
+      const msg = 'auth/unauthenticated: Staff sign-in required to update TV Shows.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+    if (adminRole === 'Poster' && !isOwnedByCurrentStaff(updatedShow)) {
+      const msg = 'permission-denied: Posters can only edit TV Shows they posted.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    const cleanTitle = (updatedShow.title || '').trim();
+    const cleanPoster = (updatedShow.posterUrl || updatedShow.poster || '').trim();
+    const cleanDesc = (updatedShow.description || updatedShow.synopsis || '').trim();
+
+    if (!cleanTitle || !cleanPoster) {
+      const msg = 'validation/missing-fields: TV Show Title and Poster URL are required.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    try {
+      await updateDoc(doc(adminAuth.currentUser ? adminDb : db, 'tvshows', updatedShow.id), {
+        title: cleanTitle,
+        poster: cleanPoster,
+        posterUrl: cleanPoster,
+        backdropUrl: (updatedShow.backdropUrl || cleanPoster).trim(),
+        description: cleanDesc,
+        synopsis: cleanDesc,
+        year: Number(updatedShow.year) || new Date().getFullYear(),
+        trailerUrl: (updatedShow.trailerUrl || '').trim(),
+        seasons: sanitizeSeasonsForFirestore(updatedShow.seasons || [], cleanPoster),
+      });
+      showToast(`Updated TV Show "${cleanTitle}"`);
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `tvshows/${updatedShow.id}`);
+      console.error('Firestore Update TV Show Error:', JSON.stringify(info));
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
     }
   };
 
   const deleteTVShow = async (showId: string) => {
     if (!isAdminAuthenticated) {
-      showToast('Staff sign-in required.');
+      showToast('auth/unauthenticated: Staff sign-in required.');
       return;
     }
     const target = tvShows.find((s) => s.id === showId);
     if (adminRole === 'Poster' && (!target || !isOwnedByCurrentStaff(target))) {
-      showToast('Posters cannot delete Admin TV Shows.');
+      showToast('permission-denied: Posters cannot delete Admin TV Shows.');
       return;
     }
     try {
@@ -3510,7 +3855,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     } catch (error) {
       const info = buildFirestoreErrorInfo(error, OperationType.DELETE, `tvshows/${showId}`);
       console.error('Firestore Delete TV Show Error:', JSON.stringify(info));
-      showToast('Failed to delete TV show.');
+      showToast(formatFirebaseError(error));
     }
   };
 
@@ -4808,6 +5153,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         updatePremiere,
         deletePremiere,
         addEpisodeToShow,
+        updateTVShow,
         deleteTVShow,
         openLiveChannel,
         closeLiveChannel,

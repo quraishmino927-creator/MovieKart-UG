@@ -11,6 +11,10 @@ import {
   FIREBASE_CORS_JSON_SNIPPET,
   FIREBASE_CORS_GCLOUD_COMMAND,
   CLOUDFLARE_WORKERS_DOMAIN,
+  isMkvFile,
+  isMkvUrl,
+  MKV_UPLOAD_WARNING,
+  CODEC_CHECK_GUIDE,
 } from '../lib/mp4FastStart';
 import {
   ShieldCheck,
@@ -52,6 +56,8 @@ import {
 } from 'lucide-react';
 import {
   Movie,
+  TVShow,
+  Episode,
   Genre,
   LiveTVChannel,
   NAMED_VJS,
@@ -62,6 +68,19 @@ import {
   Premiere,
   PremiereStatusMode
 } from '../types';
+
+function formatRealError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const obj = err as { code?: unknown; message?: unknown };
+    const code = typeof obj.code === 'string' && obj.code.trim() ? obj.code.trim() : '';
+    const message = typeof obj.message === 'string' && obj.message.trim() ? obj.message.trim() : '';
+    if (code && message) return `${code}: ${message}`;
+    if (code) return code;
+    if (message) return message;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return String(err || 'Unknown Firestore error');
+}
 import { toYouTubeEmbedUrl } from '../lib/liveChannels';
 import { getUserTrialInfo } from '../lib/trial';
 import {
@@ -75,45 +94,97 @@ interface AdminDashboardProps {
   portalMode?: 'admin' | 'poster';
 }
 
-const FastStartStatusBadge: React.FC<{ result: Mp4FastStartResult | null }> = ({ result }) => {
-  if (!result) return null;
+const FastStartStatusBadge: React.FC<{
+  result: Mp4FastStartResult | null;
+  streamUrls?: string[];
+  mkvUrls?: string[];
+}> = ({ result, streamUrls = [], mkvUrls = [] }) => {
+  const hasMkvInStreaming = streamUrls.some((u) => isMkvUrl(u));
+  const hasMkvInAny = Boolean(result?.isMkv) || hasMkvInStreaming || mkvUrls.some((u) => isMkvUrl(u));
+  const hasMp4Stream = streamUrls.some((u) => {
+    const t = (u || '').trim();
+    return Boolean(t && !isMkvUrl(t));
+  });
+  const showMkvWarning = Boolean(result?.isMkv || hasMkvInStreaming || (hasMkvInAny && !hasMp4Stream));
 
-  if (result.status === 'checking') {
-    return (
-      <div className="mt-1.5 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-gray-300">
-        <Loader2 className="w-3.5 h-3.5 animate-spin text-gray-400 shrink-0" />
-        <span>Checking MP4 FastStart (moov atom)...</span>
-      </div>
-    );
-  }
+  if (!result && !showMkvWarning && !hasMp4Stream) return null;
 
-  if (result.status === 'slow_moov_end') {
-    return (
-      <div className="mt-1.5 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 space-y-1">
-        <div className="flex items-start gap-2 text-[11px] font-bold">
-          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <span>{result.warning || 'This MP4 will load slow - re-export with FastStart / Web Optimized'}</span>
+  const codec = result?.codec;
+  const codecColorClass =
+    codec === 'hevc' || codec === 'av1'
+      ? 'bg-red-500/15 border-red-500/40 text-red-200'
+      : codec === 'h264'
+        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+        : 'bg-white/5 border-white/10 text-gray-300';
+
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      {result?.status === 'checking' && (
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-gray-300">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-gray-400 shrink-0" />
+          <span>Checking MP4 FastStart &amp; video codec...</span>
         </div>
-        <p className="text-[10px] text-amber-200/80 pl-6">
-          Tip: Enable &quot;Web Optimized / FastStart&quot; in HandBrake or run{' '}
-          <code className="px-1 py-0.5 rounded bg-black/40 text-amber-100">
-            ffmpeg -i input.mp4 -movflags +faststart -c copy output.mp4
-          </code>
-        </p>
-      </div>
-    );
-  }
+      )}
 
-  if (result.status === 'faststart') {
-    return (
-      <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold">
-        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-        <span>FastStart / Web Optimized OK (moov at start)</span>
-      </div>
-    );
-  }
+      {showMkvWarning && (
+        <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/45 text-amber-200 space-y-1">
+          <div className="flex items-start gap-2 text-[11px] font-bold">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{result?.mkvWarning || MKV_UPLOAD_WARNING}</span>
+          </div>
+          {hasMkvInAny && hasMp4Stream && (
+            <p className="text-[10px] text-emerald-300 font-semibold pl-6">
+              MP4 Streaming link detected — player will stream the MP4 version and keep MKV for download.
+            </p>
+          )}
+        </div>
+      )}
 
-  return null;
+      {result?.status === 'slow_moov_end' && (
+        <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 space-y-1">
+          <div className="flex items-start gap-2 text-[11px] font-bold">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{result.warning || 'This MP4 will load slow - re-export with FastStart / Web Optimized'}</span>
+          </div>
+          <p className="text-[10px] text-amber-200/80 pl-6">
+            Tip: Enable &quot;Web Optimized / FastStart&quot; in HandBrake or run{' '}
+            <code className="px-1 py-0.5 rounded bg-black/40 text-amber-100">
+              ffmpeg -i input.mp4 -movflags +faststart -c copy output.mp4
+            </code>
+          </p>
+        </div>
+      )}
+
+      {result?.status === 'faststart' && (
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold mr-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>FastStart / Web Optimized OK (moov at start)</span>
+        </div>
+      )}
+
+      {(result || hasMp4Stream || hasMkvInAny) && result?.status !== 'checking' && (
+        <div className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${codecColorClass}`}>
+          <span className="font-bold flex items-center gap-1.5">
+            {codec === 'h264' ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : codec === 'hevc' || codec === 'av1' ? (
+              <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            ) : (
+              <Film className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+            )}
+            <span>
+              {result?.codec && result.codec !== 'unknown'
+                ? result.codecLabel
+                : CODEC_CHECK_GUIDE}
+            </span>
+          </span>
+          {result?.codec && result.codec !== 'unknown' && (
+            <span className="text-[10px] opacity-80">{CODEC_CHECK_GUIDE}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
 };
 
 const FirebaseCorsStatusBadge: React.FC<{ urls: string[] }> = ({ urls }) => {
@@ -226,68 +297,180 @@ const FirebaseCorsStatusBadge: React.FC<{ urls: string[] }> = ({ urls }) => {
   return null;
 };
 
+type QualityFieldKey =
+  | 'link480p'
+  | 'link720p'
+  | 'link1080p'
+  | 'downloadLink480p'
+  | 'downloadLink720p'
+  | 'downloadLink1080p';
+
 interface QualityLinksFieldsProps {
   link480p: string;
   link720p: string;
   link1080p: string;
-  onChange: (field: 'link480p' | 'link720p' | 'link1080p', value: string) => void;
+  downloadLink480p: string;
+  downloadLink720p: string;
+  downloadLink1080p: string;
+  onChange: (field: QualityFieldKey, value: string) => void;
+  onLocalInspect?: (res: Mp4FastStartResult) => void;
+  onToast?: (msg: string) => void;
 }
+
+const QUALITY_TIERS: {
+  label: string;
+  colorClass: string;
+  streamField: 'link480p' | 'link720p' | 'link1080p';
+  downloadField: 'downloadLink480p' | 'downloadLink720p' | 'downloadLink1080p';
+}[] = [
+  { label: '480p', colorClass: 'text-emerald-300', streamField: 'link480p', downloadField: 'downloadLink480p' },
+  { label: '720p (Default)', colorClass: 'text-amber-300', streamField: 'link720p', downloadField: 'downloadLink720p' },
+  { label: '1080p', colorClass: 'text-sky-300', streamField: 'link1080p', downloadField: 'downloadLink1080p' },
+];
 
 const QualityLinksFields: React.FC<QualityLinksFieldsProps> = ({
   link480p,
   link720p,
   link1080p,
+  downloadLink480p,
+  downloadLink720p,
+  downloadLink1080p,
   onChange,
-}) => (
-  <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-gray-200 font-bold">
-        Quality Stream Links <span className="text-gray-400 font-normal">(Separate URL per quality — Optional)</span>
-      </span>
+  onLocalInspect,
+  onToast,
+}) => {
+  const [uploadingField, setUploadingField] = useState<QualityFieldKey | null>(null);
+  const [uploadPct, setUploadPct] = useState<number>(0);
+
+  const values: Record<QualityFieldKey, string> = {
+    link480p,
+    link720p,
+    link1080p,
+    downloadLink480p,
+    downloadLink720p,
+    downloadLink1080p,
+  };
+
+  const handleQualityFileUpload = async (
+    field: QualityFieldKey,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const isMkvSelected = isMkvFile(file);
+    void checkLocalVideoFileFastStart(file).then((res) => {
+      onLocalInspect?.(res);
+      if (res.isMkv || isMkvSelected) {
+        onToast?.(MKV_UPLOAD_WARNING);
+      } else if (res.status === 'slow_moov_end') {
+        onToast?.('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      } else if (res.codec === 'hevc') {
+        onToast?.('Codec: HEVC/H.265 = May not play on phones (H.264 recommended)');
+      }
+    });
+
+    setUploadingField(field);
+    setUploadPct(0);
+    try {
+      const downloadUrl = await uploadFileToStorage(file, 'videos', (pct) => {
+        setUploadPct(Math.round(pct));
+      });
+      onChange(field, downloadUrl);
+      onToast?.('File uploaded to Firebase Storage!');
+    } catch (err) {
+      console.error('Quality file upload failed:', err);
+      onToast?.('Upload failed. Paste a direct URL or check Firebase Storage rules.');
+    } finally {
+      setUploadingField(null);
+      setUploadPct(0);
+    }
+  };
+
+  return (
+    <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-gray-200 font-bold">
+          Quality Files: Streaming (MP4) + Download (MKV)
+        </span>
+        <span className="text-[10px] text-emerald-300 font-semibold">
+          Player ALWAYS streams MP4 version
+        </span>
+      </div>
+
+      <div className="space-y-2.5">
+        {QUALITY_TIERS.map((tier) => (
+          <div
+            key={tier.label}
+            className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-2"
+          >
+            <div className={`text-[11px] font-extrabold ${tier.colorClass}`}>
+              {tier.label}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Streaming File (MP4) */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label className="text-[10px] font-bold text-emerald-300">
+                    Streaming File (MP4)
+                  </label>
+                  <label className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#E50914]/25 hover:bg-[#E50914]/40 text-white cursor-pointer border border-[#E50914]/40">
+                    {uploadingField === tier.streamField ? `${uploadPct}%` : 'Upload MP4'}
+                    <input
+                      type="file"
+                      accept=".mp4,.mkv,video/*,video/x-matroska"
+                      onChange={(e) => void handleQualityFileUpload(tier.streamField, e)}
+                      disabled={uploadingField !== null}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <input
+                  type="url"
+                  value={values[tier.streamField]}
+                  onChange={(e) => onChange(tier.streamField, e.target.value)}
+                  placeholder={`https://... ${tier.label.split(' ')[0]} MP4 stream`}
+                  className="w-full bg-black/60 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                />
+              </div>
+
+              {/* Download File (MKV) */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label className="text-[10px] font-bold text-amber-300">
+                    Download File (MKV)
+                  </label>
+                  <label className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 cursor-pointer border border-amber-400/40">
+                    {uploadingField === tier.downloadField ? `${uploadPct}%` : 'Upload MKV'}
+                    <input
+                      type="file"
+                      accept=".mkv,.mp4,video/*,video/x-matroska"
+                      onChange={(e) => void handleQualityFileUpload(tier.downloadField, e)}
+                      disabled={uploadingField !== null}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <input
+                  type="url"
+                  value={values[tier.downloadField]}
+                  onChange={(e) => onChange(tier.downloadField, e.target.value)}
+                  placeholder={`https://... ${tier.label.split(' ')[0]} MKV download`}
+                  className="w-full bg-black/60 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
+                />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <p className="text-[10px] text-gray-400">
+        {CODEC_CHECK_GUIDE}. Switching Auto / 480p / 720p / 1080p in the player always streams the MP4 file when provided, and offers Download MKV if an MKV cannot play on mobile.
+      </p>
     </div>
-    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-      <div>
-        <label className="block text-[10px] font-bold text-emerald-300 mb-1">
-          480p Link (480pLink)
-        </label>
-        <input
-          type="url"
-          value={link480p}
-          onChange={(e) => onChange('link480p', e.target.value)}
-          placeholder="https://... or http://... 480p"
-          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-        />
-      </div>
-      <div>
-        <label className="block text-[10px] font-bold text-amber-300 mb-1">
-          720p Link (720pLink — Default)
-        </label>
-        <input
-          type="url"
-          value={link720p}
-          onChange={(e) => onChange('link720p', e.target.value)}
-          placeholder="https://... or http://... 720p"
-          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-        />
-      </div>
-      <div>
-        <label className="block text-[10px] font-bold text-sky-300 mb-1">
-          1080p Link (1080pLink)
-        </label>
-        <input
-          type="url"
-          value={link1080p}
-          onChange={(e) => onChange('link1080p', e.target.value)}
-          placeholder="https://... or http://... 1080p"
-          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-        />
-      </div>
-    </div>
-    <p className="text-[10px] text-gray-400">
-      Switching Auto / 480p / 720p / 1080p in the player loads that quality&apos;s exact stream URL directly.
-    </p>
-  </div>
-);
+  );
+};
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'admin' }) => {
   const {
@@ -306,6 +489,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     updatePremiere,
     deletePremiere,
     addEpisodeToShow,
+    updateTVShow,
     deleteTVShow,
     liveChannels,
     openLiveChannel,
@@ -384,11 +568,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const [isAddMovieModalOpen, setIsAddMovieModalOpen] = useState(false);
   const [addContentType, setAddContentType] = useState<'movie' | 'tv' | 'music'>('movie');
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
+  const [editingTVShow, setEditingTVShow] = useState<TVShow | null>(null);
+  const [editingEpisodeKey, setEditingEpisodeKey] = useState<string>('__new__');
   const [editingMusicVideo, setEditingMusicVideo] = useState<MusicVideo | null>(null);
   const [isAddTVShowModalOpen, setIsAddTVShowModalOpen] = useState(false);
   const [isLiveTVModalOpen, setIsLiveTVModalOpen] = useState(false);
   const [editingLiveChannel, setEditingLiveChannel] = useState<LiveTVChannel | null>(null);
   const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
+
+  // Required-field validation & real error banners
+  const [movieFieldErrors, setMovieFieldErrors] = useState<Record<string, boolean>>({});
+  const [tvFieldErrors, setTvFieldErrors] = useState<Record<string, boolean>>({});
+  const [movieSaveError, setMovieSaveError] = useState<string>('');
+  const [tvSaveError, setTvSaveError] = useState<string>('');
+  const [showMovieExtras, setShowMovieExtras] = useState<boolean>(false);
 
   // Firebase Storage Upload states
   const [posterUploading, setPosterUploading] = useState(false);
@@ -426,6 +619,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     link480p: '',
     link720p: '',
     link1080p: '',
+    downloadLink480p: '',
+    downloadLink720p: '',
+    downloadLink1080p: '',
     backupVideoUrl: '',
     category: 'Ugandan' as MusicCategory,
     duration: '3:30'
@@ -440,7 +636,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     duration: '1h 45m',
     rating: 0,
     ageRating: '16+' as '13+' | '16+' | '18+' | 'PG',
-    quality: '1080p FHD' as '4K UHD' | '1080p FHD' | '720p HD',
+    quality: '720p HD' as '4K UHD' | '1080p FHD' | '720p HD',
     posterUrl: '',
     backdropUrl: '',
     description: '',
@@ -450,6 +646,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     link480p: '',
     link720p: '',
     link1080p: '',
+    downloadMkvUrl: '',
+    downloadLink480p: '',
+    downloadLink720p: '',
+    downloadLink1080p: '',
     backupVideoUrl: '',
     trailerUrl: '',
     fileSizeMb: 450,
@@ -462,9 +662,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const [movieForm, setMovieForm] = useState(emptyMovieForm);
 
-  const [tvShowForm, setTvShowForm] = useState({
+  const emptyTvShowForm = {
     title: '',
     poster: '',
+    year: new Date().getFullYear(),
     seasonNumber: 1,
     episodeNumber: 1,
     episodeTitle: '',
@@ -472,11 +673,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     link480p: '',
     link720p: '',
     link1080p: '',
+    downloadMkvUrl: '',
+    downloadLink480p: '',
+    downloadLink720p: '',
+    downloadLink1080p: '',
     backupVideoUrl: '',
     trailerUrl: '',
     duration: '42m',
     synopsis: ''
-  });
+  };
+
+  const [tvShowForm, setTvShowForm] = useState(emptyTvShowForm);
 
   const [userForm, setUserForm] = useState({
     name: '',
@@ -519,6 +726,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     link480p: '',
     link720p: '',
     link1080p: '',
+    downloadLink480p: '',
+    downloadLink720p: '',
+    downloadLink1080p: '',
     backupVideoUrl: '',
     vjName: 'VJ Junior',
     genre: 'Ugandan Hits',
@@ -945,10 +1155,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handleVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const pickedMkv = isMkvFile(file);
     void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
       setMovieFastStart({ url: '__local__', result: fastStartRes });
-      if (fastStartRes.status === 'slow_moov_end') {
+      if (fastStartRes.isMkv || pickedMkv) {
+        showToast(MKV_UPLOAD_WARNING);
+      } else if (fastStartRes.status === 'slow_moov_end') {
         showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      } else if (fastStartRes.codec === 'hevc') {
+        showToast('Codec: HEVC/H.265 = May not play on phones (H.264 recommended)');
       }
     });
     setVideoUploading(true);
@@ -995,10 +1210,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handleTVVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const pickedMkv = isMkvFile(file);
     void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
       setTvFastStart({ url: '__local__', result: fastStartRes });
-      if (fastStartRes.status === 'slow_moov_end') {
+      if (fastStartRes.isMkv || pickedMkv) {
+        showToast(MKV_UPLOAD_WARNING);
+      } else if (fastStartRes.status === 'slow_moov_end') {
         showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      } else if (fastStartRes.codec === 'hevc') {
+        showToast('Codec: HEVC/H.265 = May not play on phones (H.264 recommended)');
       }
     });
     setTvVideoUploading(true);
@@ -1017,17 +1237,101 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const openAddContentModal = (initialType: 'movie' | 'tv' | 'music' = 'movie') => {
     setEditingMovie(null);
+    setEditingTVShow(null);
+    setEditingEpisodeKey('__new__');
     setEditingMusicVideo(null);
     setMovieForm(emptyMovieForm);
+    setTvShowForm(emptyTvShowForm);
     setMusicForm(emptyMusicForm);
+    setMovieFieldErrors({});
+    setTvFieldErrors({});
+    setMovieSaveError('');
+    setTvSaveError('');
+    setShowMovieExtras(false);
     setAddContentType(initialType);
     setIsAddMovieModalOpen(true);
   };
 
+  const handleOpenAddTVShow = (prefillShow?: TVShow) => {
+    setEditingTVShow(null);
+    setEditingEpisodeKey('__new__');
+    setTvFieldErrors({});
+    setTvSaveError('');
+    if (prefillShow) {
+      const lastSeason = prefillShow.seasons?.[prefillShow.seasons.length - 1];
+      setTvShowForm({
+        ...emptyTvShowForm,
+        title: prefillShow.title,
+        poster: prefillShow.poster || prefillShow.posterUrl || '',
+        year: prefillShow.year || new Date().getFullYear(),
+        seasonNumber: prefillShow.seasons.length || 1,
+        episodeNumber: (lastSeason?.episodes.length || 0) + 1,
+        trailerUrl: prefillShow.trailerUrl || '',
+        synopsis: prefillShow.description || prefillShow.synopsis || ''
+      });
+    } else {
+      setTvShowForm(emptyTvShowForm);
+    }
+    setIsAddTVShowModalOpen(true);
+  };
+
+  const handleOpenEditTVShow = (show: TVShow, seasonNum?: number, ep?: Episode) => {
+    const firstSeason = show.seasons?.[0];
+    const targetSeasonNum = seasonNum ?? firstSeason?.seasonNumber ?? 1;
+    const targetSeason = show.seasons.find((s) => s.seasonNumber === targetSeasonNum) || firstSeason;
+    const targetEp = ep || targetSeason?.episodes?.[0];
+    setEditingTVShow(show);
+    setEditingEpisodeKey(targetEp ? `${targetSeasonNum}:${targetEp.episodeNumber}` : '__new__');
+    setTvFieldErrors({});
+    setTvSaveError('');
+
+    const ep480 = targetEp?.qualities?.['480p'] || targetEp?.link480p || '';
+    const ep720 = targetEp?.qualities?.['720p'] || targetEp?.link720p || (!targetEp?.qualities?.['480p'] && !targetEp?.qualities?.['1080p'] ? targetEp?.videoUrl || '' : '');
+    const ep1080 = targetEp?.qualities?.['1080p'] || targetEp?.link1080p || '';
+    const epMkv = targetEp?.downloadMkvUrl || targetEp?.downloadLink720p || targetEp?.downloadLink480p || targetEp?.downloadLink1080p || '';
+
+    setTvShowForm({
+      title: show.title,
+      poster: show.poster || show.posterUrl || '',
+      year: show.year || new Date().getFullYear(),
+      seasonNumber: targetSeasonNum,
+      episodeNumber: targetEp?.episodeNumber ?? ((targetSeason?.episodes.length || 0) + 1),
+      episodeTitle: targetEp?.title || '',
+      videoUrl: targetEp?.videoUrl || '',
+      link480p: ep480,
+      link720p: ep720,
+      link1080p: ep1080,
+      downloadMkvUrl: epMkv,
+      downloadLink480p: targetEp?.downloadLink480p || '',
+      downloadLink720p: targetEp?.downloadLink720p || epMkv,
+      downloadLink1080p: targetEp?.downloadLink1080p || '',
+      backupVideoUrl: targetEp?.backupVideoUrl || '',
+      trailerUrl: show.trailerUrl || '',
+      duration: targetEp?.duration || '42m',
+      synopsis: targetEp?.synopsis || show.description || show.synopsis || ''
+    });
+    setIsAddTVShowModalOpen(true);
+  };
+
   const handleOpenEditMovie = (movie: Movie) => {
     setEditingMusicVideo(null);
+    setEditingTVShow(null);
     setEditingMovie(movie);
+    setMovieFieldErrors({});
+    setMovieSaveError('');
+    setShowMovieExtras(false);
     setAddContentType('movie');
+
+    const q480 = movie.qualities?.['480p'] || movie.link480p || '';
+    const q720 = movie.qualities?.['720p'] || movie.link720p || (!movie.link480p && !movie.link1080p ? movie.videoUrl || '' : '');
+    const q1080 = movie.qualities?.['1080p'] || movie.link1080p || '';
+    const mkvDl =
+      movie.downloadMkvUrl ||
+      movie.downloadLink720p ||
+      movie.downloadLink480p ||
+      movie.downloadLink1080p ||
+      '';
+
     setMovieForm({
       title: movie.title,
       genre: movie.genre,
@@ -1036,15 +1340,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       rating: movie.rating || 0,
       ageRating: movie.ageRating,
       quality: movie.quality,
-      posterUrl: movie.posterUrl,
+      posterUrl: movie.poster || movie.posterUrl,
       backdropUrl: movie.backdropUrl,
       description: movie.description || movie.synopsis || '',
       director: movie.director,
       cast: movie.cast.join(', '),
       videoUrl: movie.videoUrl,
-      link480p: movie.link480p || '',
-      link720p: movie.link720p || '',
-      link1080p: movie.link1080p || '',
+      link480p: q480,
+      link720p: q720,
+      link1080p: q1080,
+      downloadMkvUrl: mkvDl,
+      downloadLink480p: movie.downloadLink480p || '',
+      downloadLink720p: movie.downloadLink720p || mkvDl,
+      downloadLink1080p: movie.downloadLink1080p || '',
       backupVideoUrl: movie.backupVideoUrl || '',
       trailerUrl: movie.trailerUrl || '',
       fileSizeMb: movie.fileSizeMb,
@@ -1069,6 +1377,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       link480p: video.link480p || '',
       link720p: video.link720p || '',
       link1080p: video.link1080p || '',
+      downloadLink480p: video.downloadLink480p || '',
+      downloadLink720p: video.downloadLink720p || '',
+      downloadLink1080p: video.downloadLink1080p || '',
       backupVideoUrl: video.backupVideoUrl || '',
       category: video.category,
       duration: video.duration || '3:30'
@@ -1092,6 +1403,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       link480p: premiere.link480p || '',
       link720p: premiere.link720p || '',
       link1080p: premiere.link1080p || '',
+      downloadLink480p: premiere.downloadLink480p || '',
+      downloadLink720p: premiere.downloadLink720p || '',
+      downloadLink1080p: premiere.downloadLink1080p || '',
       backupVideoUrl: premiere.backupVideoUrl || '',
       vjName: premiere.vjName || '',
       genre: premiere.genre || 'Ugandan Hits',
@@ -1122,10 +1436,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handlePremiereVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const pickedMkv = isMkvFile(file);
     void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
       setPremiereFastStart({ url: '__local__', result: fastStartRes });
-      if (fastStartRes.status === 'slow_moov_end') {
+      if (fastStartRes.isMkv || pickedMkv) {
+        showToast(MKV_UPLOAD_WARNING);
+      } else if (fastStartRes.status === 'slow_moov_end') {
         showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      } else if (fastStartRes.codec === 'hevc') {
+        showToast('Codec: HEVC/H.265 = May not play on phones (H.264 recommended)');
       }
     });
     setPremiereVideoUploading(true);
@@ -1151,7 +1470,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       premiereForm.videoUrl.trim() ||
       premiereForm.link720p.trim() ||
       premiereForm.link480p.trim() ||
-      premiereForm.link1080p.trim();
+      premiereForm.link1080p.trim() ||
+      premiereForm.downloadLink720p.trim() ||
+      premiereForm.downloadLink480p.trim() ||
+      premiereForm.downloadLink1080p.trim();
     if (
       (premiereForm.statusOverride === 'live' || premiereForm.statusOverride === 'past') &&
       !resolvedPremiereVideoUrl
@@ -1177,6 +1499,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           link480p: premiereForm.link480p.trim(),
           link720p: premiereForm.link720p.trim(),
           link1080p: premiereForm.link1080p.trim(),
+          downloadLink480p: premiereForm.downloadLink480p.trim(),
+          downloadLink720p: premiereForm.downloadLink720p.trim(),
+          downloadLink1080p: premiereForm.downloadLink1080p.trim(),
           backupVideoUrl: premiereForm.backupVideoUrl.trim(),
           vjName: premiereForm.vjName.trim(),
           genre: premiereForm.genre.trim(),
@@ -1196,6 +1521,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           link480p: premiereForm.link480p.trim(),
           link720p: premiereForm.link720p.trim(),
           link1080p: premiereForm.link1080p.trim(),
+          downloadLink480p: premiereForm.downloadLink480p.trim(),
+          downloadLink720p: premiereForm.downloadLink720p.trim(),
+          downloadLink1080p: premiereForm.downloadLink1080p.trim(),
           backupVideoUrl: premiereForm.backupVideoUrl.trim(),
           vjName: premiereForm.vjName.trim(),
           genre: premiereForm.genre.trim(),
@@ -1236,10 +1564,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const handleMusicVideoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const pickedMkv = isMkvFile(file);
     void checkLocalVideoFileFastStart(file).then((fastStartRes) => {
       setMusicFastStart({ url: '__local__', result: fastStartRes });
-      if (fastStartRes.status === 'slow_moov_end') {
+      if (fastStartRes.isMkv || pickedMkv) {
+        showToast(MKV_UPLOAD_WARNING);
+      } else if (fastStartRes.status === 'slow_moov_end') {
         showToast('Warning: This MP4 will load slow - re-export with FastStart / Web Optimized');
+      } else if (fastStartRes.codec === 'hevc') {
+        showToast('Codec: HEVC/H.265 = May not play on phones (H.264 recommended)');
       }
     });
     setMusicVideoUploading(true);
@@ -1263,7 +1596,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       musicForm.videoUrl.trim() ||
       musicForm.link720p.trim() ||
       musicForm.link480p.trim() ||
-      musicForm.link1080p.trim();
+      musicForm.link1080p.trim() ||
+      musicForm.downloadLink720p.trim() ||
+      musicForm.downloadLink480p.trim() ||
+      musicForm.downloadLink1080p.trim();
     if (!musicForm.title.trim() || !musicForm.artist.trim() || !resolvedMusicVideoUrl) {
       showToast('Please enter Song Title, Artist Name, and Video URL.');
       return;
@@ -1281,6 +1617,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           link480p: musicForm.link480p.trim(),
           link720p: musicForm.link720p.trim(),
           link1080p: musicForm.link1080p.trim(),
+          downloadLink480p: musicForm.downloadLink480p.trim(),
+          downloadLink720p: musicForm.downloadLink720p.trim(),
+          downloadLink1080p: musicForm.downloadLink1080p.trim(),
           backupVideoUrl: musicForm.backupVideoUrl.trim(),
           category: musicForm.category,
           duration: musicForm.duration.trim() || '3:30'
@@ -1294,6 +1633,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           link480p: musicForm.link480p.trim(),
           link720p: musicForm.link720p.trim(),
           link1080p: musicForm.link1080p.trim(),
+          downloadLink480p: musicForm.downloadLink480p.trim(),
+          downloadLink720p: musicForm.downloadLink720p.trim(),
+          downloadLink1080p: musicForm.downloadLink1080p.trim(),
           backupVideoUrl: musicForm.backupVideoUrl.trim(),
           category: musicForm.category,
           duration: musicForm.duration.trim() || '3:30'
@@ -1315,13 +1657,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const handleSaveMovie = async (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedMovieVideoUrl =
-      movieForm.videoUrl.trim() ||
-      movieForm.link720p.trim() ||
-      movieForm.link480p.trim() ||
-      movieForm.link1080p.trim();
-    if (!movieForm.posterUrl.trim() || !resolvedMovieVideoUrl) {
-      showToast('Please upload or provide both Poster and Video URLs.');
+    setMovieSaveError('');
+
+    const l480 = movieForm.link480p.trim();
+    const l720 = movieForm.link720p.trim();
+    const l1080 = movieForm.link1080p.trim();
+    const dlMkv = movieForm.downloadMkvUrl.trim();
+    const primaryStream = l720 || l480 || l1080 || movieForm.videoUrl.trim();
+
+    const errors: Record<string, boolean> = {};
+    if (!movieForm.title.trim()) errors.title = true;
+    if (!movieForm.posterUrl.trim()) errors.posterUrl = true;
+    if (!Number.isFinite(Number(movieForm.year)) || Number(movieForm.year) < 1900) errors.year = true;
+    if (!movieForm.description.trim()) errors.description = true;
+    if (!primaryStream && !dlMkv) errors.streams = true;
+
+    setMovieFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      const msg = 'Please fill all required fields highlighted in red before saving.';
+      setMovieSaveError(msg);
+      showToast(msg);
       return;
     }
 
@@ -1335,74 +1690,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     };
 
     try {
+      const payload = {
+        title: movieForm.title.trim(),
+        genre: movieForm.genre,
+        year: Number(movieForm.year),
+        duration: movieForm.duration.trim() || '1h 45m',
+        rating: Number(movieForm.rating || 0),
+        ageRating: movieForm.ageRating,
+        quality: movieForm.quality,
+        poster: movieForm.posterUrl.trim(),
+        posterUrl: movieForm.posterUrl.trim(),
+        backdropUrl: (movieForm.backdropUrl || movieForm.posterUrl).trim(),
+        description: movieForm.description.trim(),
+        synopsis: movieForm.description.trim(),
+        director: movieForm.director.trim(),
+        cast: movieForm.cast
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean),
+        videoUrl: primaryStream || dlMkv,
+        qualities: {
+          '480p': l480,
+          '720p': l720,
+          '1080p': l1080,
+        },
+        link480p: l480,
+        link720p: l720,
+        link1080p: l1080,
+        downloadMkvUrl: dlMkv,
+        downloadLink480p: movieForm.downloadLink480p.trim(),
+        downloadLink720p: dlMkv || movieForm.downloadLink720p.trim(),
+        downloadLink1080p: movieForm.downloadLink1080p.trim(),
+        backupVideoUrl: movieForm.backupVideoUrl.trim(),
+        trailerUrl: movieForm.trailerUrl.trim(),
+        fileSizeMb: Number(movieForm.fileSizeMb || 450),
+        isTrending: movieForm.isTrending,
+        isFeatured: movieForm.isFeatured,
+        isUgandanExclusive: movieForm.isUgandanExclusive,
+        vjTracks: [vjTrack]
+      };
+
       if (editingMovie) {
         await updateMovie({
           ...editingMovie,
-          title: movieForm.title,
-          genre: movieForm.genre,
-          year: Number(movieForm.year),
-          duration: movieForm.duration,
-          rating: Number(movieForm.rating || 0),
-          ageRating: movieForm.ageRating,
-          quality: movieForm.quality,
-          posterUrl: movieForm.posterUrl,
-          backdropUrl: movieForm.backdropUrl || movieForm.posterUrl,
-          description: movieForm.description,
-          synopsis: movieForm.description,
-          director: movieForm.director,
-          cast: movieForm.cast
-            .split(',')
-            .map((c) => c.trim())
-            .filter(Boolean),
-          videoUrl: resolvedMovieVideoUrl,
-          link480p: movieForm.link480p.trim(),
-          link720p: movieForm.link720p.trim(),
-          link1080p: movieForm.link1080p.trim(),
-          backupVideoUrl: movieForm.backupVideoUrl.trim(),
-          trailerUrl: movieForm.trailerUrl.trim(),
-          fileSizeMb: Number(movieForm.fileSizeMb),
-          isTrending: movieForm.isTrending,
-          isFeatured: movieForm.isFeatured,
-          isUgandanExclusive: movieForm.isUgandanExclusive,
-          vjTracks: [vjTrack]
+          ...payload,
         });
       } else {
-        await addMovie({
-          title: movieForm.title,
-          genre: movieForm.genre,
-          year: Number(movieForm.year),
-          duration: movieForm.duration,
-          rating: 0,
-          ageRating: movieForm.ageRating,
-          quality: movieForm.quality,
-          posterUrl: movieForm.posterUrl,
-          backdropUrl: movieForm.backdropUrl || movieForm.posterUrl,
-          description: movieForm.description,
-          synopsis: movieForm.description,
-          director: movieForm.director,
-          cast: movieForm.cast
-            .split(',')
-            .map((c) => c.trim())
-            .filter(Boolean),
-          videoUrl: resolvedMovieVideoUrl,
-          link480p: movieForm.link480p.trim(),
-          link720p: movieForm.link720p.trim(),
-          link1080p: movieForm.link1080p.trim(),
-          backupVideoUrl: movieForm.backupVideoUrl.trim(),
-          trailerUrl: movieForm.trailerUrl.trim(),
-          fileSizeMb: Number(movieForm.fileSizeMb),
-          isTrending: movieForm.isTrending,
-          isFeatured: movieForm.isFeatured,
-          isUgandanExclusive: movieForm.isUgandanExclusive,
-          vjTracks: [vjTrack]
-        });
+        await addMovie(payload);
       }
 
       setIsAddMovieModalOpen(false);
       setEditingMovie(null);
+      setMovieFieldErrors({});
+      setMovieSaveError('');
       setMovieForm(emptyMovieForm);
-    } catch {
-      // Toast already surfaced in context
+    } catch (err) {
+      const realError = formatRealError(err);
+      setMovieSaveError(realError);
+      showToast(realError);
     } finally {
       setSavingMovie(false);
     }
@@ -1410,52 +1755,149 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
   const handleSaveTVShow = async (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedTvVideoUrl =
-      tvShowForm.videoUrl.trim() ||
-      tvShowForm.link720p.trim() ||
-      tvShowForm.link480p.trim() ||
-      tvShowForm.link1080p.trim();
-    if (!tvShowForm.poster.trim() || !resolvedTvVideoUrl) {
-      showToast('Please upload or enter both Poster and Video URLs.');
+    setTvSaveError('');
+
+    const l480 = tvShowForm.link480p.trim();
+    const l720 = tvShowForm.link720p.trim();
+    const l1080 = tvShowForm.link1080p.trim();
+    const dlMkv = tvShowForm.downloadMkvUrl.trim();
+    const primaryStream = l720 || l480 || l1080 || tvShowForm.videoUrl.trim();
+
+    const errors: Record<string, boolean> = {};
+    if (!tvShowForm.title.trim()) errors.title = true;
+    if (!tvShowForm.poster.trim()) errors.poster = true;
+    if (!Number.isFinite(Number(tvShowForm.seasonNumber)) || Number(tvShowForm.seasonNumber) < 1) {
+      errors.seasonNumber = true;
+    }
+    if (!Number.isFinite(Number(tvShowForm.episodeNumber)) || Number(tvShowForm.episodeNumber) < 1) {
+      errors.episodeNumber = true;
+    }
+    if (!tvShowForm.episodeTitle.trim()) errors.episodeTitle = true;
+    if (!primaryStream && !dlMkv) errors.streams = true;
+
+    setTvFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      const msg = 'Please fill all required TV Show & Episode fields highlighted in red.';
+      setTvSaveError(msg);
+      showToast(msg);
       return;
     }
 
     setSavingTVShow(true);
     try {
-      await addEpisodeToShow({
-        showTitle: tvShowForm.title,
-        posterUrl: tvShowForm.poster,
-        seasonNumber: Number(tvShowForm.seasonNumber),
-        episodeNumber: Number(tvShowForm.episodeNumber),
-        episodeTitle: tvShowForm.episodeTitle,
-        videoUrl: resolvedTvVideoUrl,
-        link480p: tvShowForm.link480p.trim(),
-        link720p: tvShowForm.link720p.trim(),
-        link1080p: tvShowForm.link1080p.trim(),
-        backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
-        trailerUrl: tvShowForm.trailerUrl.trim(),
-        duration: tvShowForm.duration,
-        synopsis: tvShowForm.synopsis
-      });
+      if (editingTVShow && editingEpisodeKey !== '__new__') {
+        const [origSeasonStr, origEpStr] = editingEpisodeKey.split(':');
+        const origSeasonNum = Number(origSeasonStr);
+        const origEpNum = Number(origEpStr);
+        const newSeasonNum = Number(tvShowForm.seasonNumber);
+        const newEpNum = Number(tvShowForm.episodeNumber);
+
+        const updatedEpisode: Episode = {
+          id:
+            editingTVShow.seasons
+              .find((s) => s.seasonNumber === origSeasonNum)
+              ?.episodes.find((ep) => ep.episodeNumber === origEpNum)?.id || `ep_${Date.now()}`,
+          episodeNumber: newEpNum,
+          title: tvShowForm.episodeTitle.trim(),
+          duration: tvShowForm.duration.trim() || '42m',
+          synopsis: tvShowForm.synopsis.trim(),
+          videoUrl: primaryStream || dlMkv,
+          qualities: {
+            '480p': l480,
+            '720p': l720,
+            '1080p': l1080,
+          },
+          link480p: l480,
+          link720p: l720,
+          link1080p: l1080,
+          downloadMkvUrl: dlMkv,
+          downloadLink480p: tvShowForm.downloadLink480p.trim(),
+          downloadLink720p: dlMkv || tvShowForm.downloadLink720p.trim(),
+          downloadLink1080p: tvShowForm.downloadLink1080p.trim(),
+          backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
+          thumbnailUrl: tvShowForm.poster.trim(),
+          fileSizeMb:
+            editingTVShow.seasons
+              .find((s) => s.seasonNumber === origSeasonNum)
+              ?.episodes.find((ep) => ep.episodeNumber === origEpNum)?.fileSizeMb || 350
+        };
+
+        const cleanedSeasons = editingTVShow.seasons
+          .map((sea) => {
+            if (sea.seasonNumber !== origSeasonNum) return sea;
+            return {
+              ...sea,
+              episodes: sea.episodes.filter((ep) => ep.episodeNumber !== origEpNum)
+            };
+          })
+          .filter((sea) => sea.episodes.length > 0 || sea.seasonNumber === newSeasonNum);
+
+        const targetSeasonIdx = cleanedSeasons.findIndex((s) => s.seasonNumber === newSeasonNum);
+        if (targetSeasonIdx >= 0) {
+          const existingEps = cleanedSeasons[targetSeasonIdx].episodes.filter(
+            (ep) => ep.episodeNumber !== newEpNum
+          );
+          cleanedSeasons[targetSeasonIdx] = {
+            ...cleanedSeasons[targetSeasonIdx],
+            episodes: [...existingEps, updatedEpisode].sort(
+              (a, b) => a.episodeNumber - b.episodeNumber
+            )
+          };
+        } else {
+          cleanedSeasons.push({
+            seasonNumber: newSeasonNum,
+            title: `Season ${newSeasonNum}`,
+            episodes: [updatedEpisode]
+          });
+          cleanedSeasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
+        }
+
+        await updateTVShow({
+          ...editingTVShow,
+          title: tvShowForm.title.trim(),
+          poster: tvShowForm.poster.trim(),
+          posterUrl: tvShowForm.poster.trim(),
+          backdropUrl: tvShowForm.poster.trim(),
+          year: Number(tvShowForm.year) || editingTVShow.year,
+          description: tvShowForm.synopsis.trim() || editingTVShow.description || editingTVShow.synopsis,
+          synopsis: tvShowForm.synopsis.trim() || editingTVShow.synopsis || '',
+          trailerUrl: tvShowForm.trailerUrl.trim(),
+          seasons: cleanedSeasons
+        });
+      } else {
+        await addEpisodeToShow({
+          showTitle: tvShowForm.title.trim(),
+          posterUrl: tvShowForm.poster.trim(),
+          year: Number(tvShowForm.year) || new Date().getFullYear(),
+          seasonNumber: Number(tvShowForm.seasonNumber),
+          episodeNumber: Number(tvShowForm.episodeNumber),
+          episodeTitle: tvShowForm.episodeTitle.trim(),
+          videoUrl: primaryStream || dlMkv,
+          link480p: l480,
+          link720p: l720,
+          link1080p: l1080,
+          downloadMkvUrl: dlMkv,
+          downloadLink480p: tvShowForm.downloadLink480p.trim(),
+          downloadLink720p: dlMkv || tvShowForm.downloadLink720p.trim(),
+          downloadLink1080p: tvShowForm.downloadLink1080p.trim(),
+          backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
+          trailerUrl: tvShowForm.trailerUrl.trim(),
+          duration: tvShowForm.duration.trim() || '42m',
+          synopsis: tvShowForm.synopsis.trim()
+        });
+      }
+
       setIsAddTVShowModalOpen(false);
       setIsAddMovieModalOpen(false);
-      setTvShowForm({
-        title: '',
-        poster: '',
-        seasonNumber: 1,
-        episodeNumber: 1,
-        episodeTitle: '',
-        videoUrl: '',
-        link480p: '',
-        link720p: '',
-        link1080p: '',
-        backupVideoUrl: '',
-        trailerUrl: '',
-        duration: '42m',
-        synopsis: ''
-      });
-    } catch {
-      // Handled via toast
+      setEditingTVShow(null);
+      setEditingEpisodeKey('__new__');
+      setTvFieldErrors({});
+      setTvSaveError('');
+      setTvShowForm(emptyTvShowForm);
+    } catch (err) {
+      const realError = formatRealError(err);
+      setTvSaveError(realError);
+      showToast(realError);
     } finally {
       setSavingTVShow(false);
     }
@@ -1673,7 +2115,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           ) : (
             <>
               <button
-                onClick={() => setIsAddTVShowModalOpen(true)}
+                onClick={() => handleOpenAddTVShow()}
                 className="flex items-center gap-1.5 px-3.5 py-2 bg-red-950/60 hover:bg-red-900/60 text-red-400 border border-red-500/50 font-bold text-xs sm:text-sm rounded-xl transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -1888,7 +2330,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-white">My Posted TV Shows</h3>
                 <button
-                  onClick={() => setIsAddTVShowModalOpen(true)}
+                  onClick={() => handleOpenAddTVShow()}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-[#E50914] hover:bg-red-700 text-white text-xs font-bold rounded-lg cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -1919,7 +2361,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           <tr key={s.id} className="hover:bg-white/5 transition-colors">
                             <td className="py-3 px-4 flex items-center gap-3">
                               <img
-                                src={s.posterUrl}
+                                src={s.poster || s.posterUrl}
                                 alt={s.title}
                                 className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                               />
@@ -1933,24 +2375,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                             <td className="py-3 px-4 text-right">
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
-                                  onClick={() => {
-                                    setTvShowForm({
-                                      title: s.title,
-                                      poster: s.posterUrl,
-                                      seasonNumber: s.seasons.length || 1,
-                                      episodeNumber: (s.seasons[s.seasons.length - 1]?.episodes.length || 0) + 1,
-                                      episodeTitle: '',
-                                      videoUrl: '',
-                                      link480p: '',
-                                      link720p: '',
-                                      link1080p: '',
-                                      backupVideoUrl: '',
-                                      trailerUrl: s.trailerUrl || '',
-                                      duration: '45m',
-                                      synopsis: ''
-                                    });
-                                    setIsAddTVShowModalOpen(true);
-                                  }}
+                                  onClick={() => handleOpenEditTVShow(s)}
+                                  className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white cursor-pointer"
+                                  title="Edit TV Show & Episodes"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleOpenAddTVShow(s)}
                                   className="p-1.5 rounded-lg bg-red-950/40 text-red-400 border border-red-500/30 hover:bg-red-900/60 cursor-pointer"
                                   title="Add Episode"
                                 >
@@ -2436,9 +2868,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       {activeAdminTab === 'tvshows' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-white">TV Series Catalogue & Seasons</h3>
+            <h3 className="text-base font-bold text-white">TV Series Catalogue &amp; Seasons</h3>
             <button
-              onClick={() => setIsAddTVShowModalOpen(true)}
+              onClick={() => handleOpenAddTVShow()}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-[#E50914] hover:bg-red-700 text-white text-xs font-bold rounded-lg cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -2472,7 +2904,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       <tr key={s.id} className="hover:bg-white/5 transition-colors">
                         <td className="py-3 px-4 flex items-center gap-3">
                           <img
-                            src={s.posterUrl}
+                            src={s.poster || s.posterUrl}
                             alt={s.title}
                             className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                           />
@@ -2510,24 +2942,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                             </button>
 
                             <button
-                              onClick={() => {
-                                setTvShowForm({
-                                  title: s.title,
-                                  poster: s.posterUrl,
-                                  seasonNumber: s.seasons.length || 1,
-                                  episodeNumber: (s.seasons[s.seasons.length - 1]?.episodes.length || 0) + 1,
-                                  episodeTitle: '',
-                                  videoUrl: '',
-                                  link480p: '',
-                                  link720p: '',
-                                  link1080p: '',
-                                  backupVideoUrl: '',
-                                  trailerUrl: s.trailerUrl || '',
-                                  duration: '45m',
-                                  synopsis: ''
-                                });
-                                setIsAddTVShowModalOpen(true);
-                              }}
+                              onClick={() => handleOpenEditTVShow(s)}
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white cursor-pointer"
+                              title="Edit TV Show & Episodes"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              onClick={() => handleOpenAddTVShow(s)}
                               className="p-1.5 rounded-lg bg-red-950/40 text-red-400 border border-red-500/30 hover:bg-red-900/60 cursor-pointer"
                               title="Add Next Episode"
                             >
@@ -3643,7 +4066,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       </span>
                       <input
                         type="file"
-                        accept="video/*"
+                        accept=".mp4,.mkv,video/*,video/x-matroska"
                         onChange={handleMusicVideoFileChange}
                         disabled={musicVideoUploading}
                         className="hidden"
@@ -3651,7 +4074,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     </label>
                     <input
                       type="url"
-                      required={!musicForm.link480p.trim() && !musicForm.link720p.trim() && !musicForm.link1080p.trim()}
+                      required={
+                        !musicForm.link480p.trim() &&
+                        !musicForm.link720p.trim() &&
+                        !musicForm.link1080p.trim() &&
+                        !musicForm.downloadLink480p.trim() &&
+                        !musicForm.downloadLink720p.trim() &&
+                        !musicForm.downloadLink1080p.trim()
+                      }
                       value={musicForm.videoUrl}
                       onChange={(e) => {
                         if (musicFastStart?.url === '__local__') setMusicFastStart(null);
@@ -3660,13 +4090,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       placeholder="https://drive.google.com/file/d/... or direct .mp4 link"
                       className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                     />
-                    <FastStartStatusBadge result={musicFastStart?.result ?? null} />
+                    <FastStartStatusBadge
+                      result={musicFastStart?.result ?? null}
+                      streamUrls={[musicForm.videoUrl, musicForm.link480p, musicForm.link720p, musicForm.link1080p]}
+                      mkvUrls={[musicForm.downloadLink480p, musicForm.downloadLink720p, musicForm.downloadLink1080p]}
+                    />
                     <FirebaseCorsStatusBadge
                       urls={[
                         musicForm.videoUrl,
                         musicForm.link480p,
                         musicForm.link720p,
                         musicForm.link1080p,
+                        musicForm.downloadLink480p,
+                        musicForm.downloadLink720p,
+                        musicForm.downloadLink1080p,
                         musicForm.backupVideoUrl,
                       ]}
                     />
@@ -3674,7 +4111,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       link480p={musicForm.link480p}
                       link720p={musicForm.link720p}
                       link1080p={musicForm.link1080p}
+                      downloadLink480p={musicForm.downloadLink480p}
+                      downloadLink720p={musicForm.downloadLink720p}
+                      downloadLink1080p={musicForm.downloadLink1080p}
                       onChange={(field, value) => setMusicForm({ ...musicForm, [field]: value })}
+                      onLocalInspect={(res) => setMusicFastStart({ url: '__local__', result: res })}
+                      onToast={showToast}
                     />
                     <div className="pt-1">
                       <label className="block text-gray-300 font-semibold mb-1">
@@ -3717,130 +4159,184 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </div>
               </form>
             ) : addContentType === 'tv' ? (
-              <form onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
+              <form noValidate onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
+                {tvSaveError && (
+                  <div className="p-3 rounded-xl bg-red-950/60 border border-red-500 text-red-200 text-xs font-semibold flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{tvSaveError}</span>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-gray-300 font-semibold mb-1">
                     TV Show Title <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
-                    required
                     value={tvShowForm.title}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, title: e.target.value })}
+                    onChange={(e) => {
+                      setTvFieldErrors((prev) => ({ ...prev, title: false }));
+                      setTvShowForm({ ...tvShowForm, title: e.target.value });
+                    }}
                     placeholder="e.g. Kampala Nights"
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                      tvFieldErrors.title
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
                   />
+                  {tvFieldErrors.title && (
+                    <p className="text-[11px] text-red-400 mt-1">Show Title is required.</p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-gray-300 font-semibold mb-1">Season #</label>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Season # <span className="text-red-500">*</span>
+                    </label>
                     <input
                       type="number"
                       min={1}
-                      required
                       value={tvShowForm.seasonNumber}
-                      onChange={(e) => setTvShowForm({ ...tvShowForm, seasonNumber: Number(e.target.value) })}
-                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                      onChange={(e) => {
+                        setTvFieldErrors((prev) => ({ ...prev, seasonNumber: false }));
+                        setTvShowForm({ ...tvShowForm, seasonNumber: Number(e.target.value) });
+                      }}
+                      className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                        tvFieldErrors.seasonNumber
+                          ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                          : 'border-white/10 focus:border-[#E50914]'
+                      }`}
                     />
                   </div>
                   <div>
-                    <label className="block text-gray-300 font-semibold mb-1">Episode #</label>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Episode # <span className="text-red-500">*</span>
+                    </label>
                     <input
                       type="number"
                       min={1}
-                      required
                       value={tvShowForm.episodeNumber}
-                      onChange={(e) => setTvShowForm({ ...tvShowForm, episodeNumber: Number(e.target.value) })}
-                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                      onChange={(e) => {
+                        setTvFieldErrors((prev) => ({ ...prev, episodeNumber: false }));
+                        setTvShowForm({ ...tvShowForm, episodeNumber: Number(e.target.value) });
+                      }}
+                      className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                        tvFieldErrors.episodeNumber
+                          ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                          : 'border-white/10 focus:border-[#E50914]'
+                      }`}
                     />
                   </div>
                   <div>
-                    <label className="block text-gray-300 font-semibold mb-1">Duration</label>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Episode Title <span className="text-red-500">*</span>
+                    </label>
                     <input
                       type="text"
-                      value={tvShowForm.duration}
-                      onChange={(e) => setTvShowForm({ ...tvShowForm, duration: e.target.value })}
-                      placeholder="45m"
-                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                      value={tvShowForm.episodeTitle}
+                      onChange={(e) => {
+                        setTvFieldErrors((prev) => ({ ...prev, episodeTitle: false }));
+                        setTvShowForm({ ...tvShowForm, episodeTitle: e.target.value });
+                      }}
+                      placeholder="e.g. Episode 1"
+                      className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                        tvFieldErrors.episodeTitle
+                          ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                          : 'border-white/10 focus:border-[#E50914]'
+                      }`}
                     />
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-gray-300 font-semibold mb-1">
-                    Episode Title <span className="text-red-500">*</span>
+                    Poster URL <span className="text-red-500">*</span>
                   </label>
                   <input
-                    type="text"
-                    required
-                    value={tvShowForm.episodeTitle}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, episodeTitle: e.target.value })}
-                    placeholder="e.g. Episode 1: The Arrival"
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-                  />
-                </div>
-
-                <div className="p-3 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
-                  <label className="text-gray-200 font-bold block">Show Poster URL *</label>
-                  <input
                     type="url"
-                    required
                     value={tvShowForm.poster}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, poster: e.target.value })}
+                    onChange={(e) => {
+                      setTvFieldErrors((prev) => ({ ...prev, poster: false }));
+                      setTvShowForm({ ...tvShowForm, poster: e.target.value });
+                    }}
                     placeholder="https://..."
-                    className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none font-mono text-[11px] ${
+                      tvFieldErrors.poster
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
                   />
+                  {tvFieldErrors.poster && (
+                    <p className="text-[11px] text-red-400 mt-1">Poster URL is required.</p>
+                  )}
                 </div>
 
-                <div className="p-3 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
-                  <label className="text-gray-200 font-bold block">Episode Video URL *</label>
-                  <input
-                    type="url"
-                    required={!tvShowForm.link480p.trim() && !tvShowForm.link720p.trim() && !tvShowForm.link1080p.trim()}
-                    value={tvShowForm.videoUrl}
-                    onChange={(e) => {
-                      if (tvFastStart?.url === '__local__') setTvFastStart(null);
-                      setTvShowForm({ ...tvShowForm, videoUrl: e.target.value });
-                    }}
-                    placeholder="https://drive.google.com/file/d/... or direct .mp4"
-                    className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                  />
-                  <FastStartStatusBadge result={tvFastStart?.result ?? null} />
-                  <FirebaseCorsStatusBadge
-                    urls={[
-                      tvShowForm.videoUrl,
-                      tvShowForm.link480p,
-                      tvShowForm.link720p,
-                      tvShowForm.link1080p,
-                      tvShowForm.backupVideoUrl,
-                    ]}
-                  />
-                  <QualityLinksFields
-                    link480p={tvShowForm.link480p}
-                    link720p={tvShowForm.link720p}
-                    link1080p={tvShowForm.link1080p}
-                    onChange={(field, value) => setTvShowForm({ ...tvShowForm, [field]: value })}
-                  />
-                  <label className="text-gray-300 font-semibold block pt-1">
-                    Backup Link <span className="text-gray-400 font-normal">(Legacy link)</span>
-                  </label>
-                  <input
-                    type="url"
-                    value={tvShowForm.backupVideoUrl}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, backupVideoUrl: e.target.value })}
-                    placeholder="https://... or http://... backup episode link"
-                    className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                  />
+                <div
+                  className={`p-3.5 rounded-2xl bg-[#181822] border space-y-2.5 ${
+                    tvFieldErrors.streams ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20' : 'border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-gray-200 font-bold">Streaming MP4 Links (H.264 + AAC) *</span>
+                    <span className="text-[10px] text-emerald-300">Add at least one MP4</span>
+                  </div>
+                  {[
+                    { label: '480p MP4', key: 'link480p' as const },
+                    { label: '720p MP4', key: 'link720p' as const },
+                    { label: '1080p MP4', key: 'link1080p' as const },
+                  ].map((q) => {
+                    const val = tvShowForm[q.key];
+                    return (
+                      <div key={q.key} className="space-y-1">
+                        <label className="block text-[11px] font-semibold text-gray-300">{q.label}</label>
+                        <input
+                          type="url"
+                          value={val}
+                          onChange={(e) => {
+                            setTvFieldErrors((prev) => ({ ...prev, streams: false }));
+                            setTvShowForm({ ...tvShowForm, [q.key]: e.target.value });
+                          }}
+                          placeholder={`https://... ${q.label}`}
+                          className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                        />
+                        {isMkvUrl(val) && (
+                          <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{MKV_UPLOAD_WARNING}</span>
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {tvFieldErrors.streams && (
+                    <p className="text-[11px] text-red-400 font-semibold">
+                      Provide at least one MP4 streaming link (480p, 720p, or 1080p).
+                    </p>
+                  )}
+
+                  <div className="pt-1 border-t border-white/10 space-y-1">
+                    <label className="block text-[11px] font-semibold text-amber-300">
+                      Download MKV (optional)
+                    </label>
+                    <input
+                      type="url"
+                      value={tvShowForm.downloadMkvUrl}
+                      onChange={(e) => setTvShowForm({ ...tvShowForm, downloadMkvUrl: e.target.value })}
+                      placeholder="https://... .mkv download link for VLC"
+                      className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
+                    />
+                  </div>
                 </div>
 
                 <div>
-                  <label className="block text-gray-300 font-semibold mb-1">Synopsis</label>
+                  <label className="block text-gray-300 font-semibold mb-1">Description</label>
                   <textarea
                     rows={2}
                     value={tvShowForm.synopsis}
                     onChange={(e) => setTvShowForm({ ...tvShowForm, synopsis: e.target.value })}
-                    placeholder="Episode summary..."
+                    placeholder="Show or episode description..."
                     className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
                   />
                 </div>
@@ -3864,247 +4360,109 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </div>
               </form>
             ) : (
-            <form onSubmit={handleSaveMovie} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+            <form noValidate onSubmit={handleSaveMovie} className="space-y-4 text-xs">
+              {movieSaveError && (
+                <div className="p-3 rounded-xl bg-red-950/60 border border-red-500 text-red-200 text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{movieSaveError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
                   <label className="block text-gray-300 font-semibold mb-1">
-                    Movie Title <span className="text-red-500">*</span>
+                    Title <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
-                    required
                     value={movieForm.title}
-                    onChange={(e) => setMovieForm({ ...movieForm, title: e.target.value })}
+                    onChange={(e) => {
+                      setMovieFieldErrors((prev) => ({ ...prev, title: false }));
+                      setMovieForm({ ...movieForm, title: e.target.value });
+                    }}
                     placeholder="e.g. Kampala Speed 2"
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                      movieFieldErrors.title
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
                   />
-                </div>
-
-                <div>
-                  <label className="block text-gray-300 font-semibold mb-1">
-                    Genre <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={movieForm.genre}
-                    onChange={(e) => setMovieForm({ ...movieForm, genre: e.target.value as Genre })}
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-                  >
-                    <option value="Action">Action</option>
-                    <option value="Drama">Drama</option>
-                    <option value="Sci-Fi">Sci-Fi</option>
-                    <option value="Comedy">Comedy</option>
-                    <option value="Ugandan Hits">Ugandan Hits 🇺🇬</option>
-                    <option value="Thriller">Thriller</option>
-                    <option value="Animation">Animation</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-gray-300 font-semibold mb-1">
-                    Release Year <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={movieForm.year}
-                    onChange={(e) => setMovieForm({ ...movieForm, year: Number(e.target.value) })}
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-gray-400 font-medium mb-1">
-                    Viewer Rating
-                  </label>
-                  <div className="w-full bg-[#181822]/70 text-gray-400 p-2.5 rounded-xl border border-white/10 text-xs">
-                    {editingMovie && (editingMovie.ratingsCount || 0) > 0
-                      ? `★ ${(editingMovie.rating5 || 0).toFixed(1)}/5 (${editingMovie.ratingsCount})`
-                      : 'Starts at 0 (viewer-rated)'}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-gray-400 font-medium mb-1">Duration</label>
-                  <input
-                    type="text"
-                    value={movieForm.duration}
-                    onChange={(e) => setMovieForm({ ...movieForm, duration: e.target.value })}
-                    placeholder="1h 45m"
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-gray-400 font-medium mb-1">Quality Badge</label>
-                  <select
-                    value={movieForm.quality}
-                    onChange={(e) => setMovieForm({ ...movieForm, quality: e.target.value as any })}
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-                  >
-                    <option value="4K UHD">4K UHD</option>
-                    <option value="1080p FHD">1080p FHD</option>
-                    <option value="720p HD">720p HD</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Poster Image Upload to Firebase Storage */}
-              <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-gray-200 font-bold flex items-center gap-1.5">
-                    <UploadCloud className="w-4 h-4 text-[#E50914]" />
-                    <span>Poster Image (Firebase Storage or URL) *</span>
-                  </label>
-                  {movieForm.posterUrl && !posterUploading && (
-                    <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Ready
-                    </span>
+                  {movieFieldErrors.title && (
+                    <p className="text-[11px] text-red-400 mt-1">Title is required.</p>
                   )}
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    Year <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1900}
+                    max={2100}
+                    value={movieForm.year}
+                    onChange={(e) => {
+                      setMovieFieldErrors((prev) => ({ ...prev, year: false }));
+                      setMovieForm({ ...movieForm, year: Number(e.target.value) });
+                    }}
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                      movieFieldErrors.year
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
+                  />
+                  {movieFieldErrors.year && (
+                    <p className="text-[11px] text-red-400 mt-1">Valid year is required.</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Poster URL + Optional Upload */}
+              <div
+                className={`p-3.5 rounded-2xl bg-[#181822] border space-y-2.5 ${
+                  movieFieldErrors.posterUrl
+                    ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                    : 'border-white/10'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <label className="text-gray-200 font-bold flex items-center gap-1.5">
+                    <UploadCloud className="w-4 h-4 text-[#E50914]" />
+                    <span>Poster URL <span className="text-red-500">*</span></span>
+                  </label>
+                  <label className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer">
+                    {posterUploading ? `Uploading ${posterUploadProgress}%...` : 'Upload Image'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePosterFileChange}
+                      disabled={posterUploading}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center gap-3">
                   {movieForm.posterUrl && (
                     <img
                       src={movieForm.posterUrl}
                       alt="Poster preview"
-                      className="w-12 h-16 rounded-lg object-cover border border-white/10 shrink-0"
+                      className="w-10 h-14 rounded-lg object-cover border border-white/10 shrink-0"
                     />
-                  )}
-                  <div className="flex-1 w-full space-y-2">
-                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer transition-colors">
-                      <UploadCloud className="w-4 h-4 text-[#E50914]" />
-                      <span>{posterUploading ? `Uploading ${posterUploadProgress}%...` : 'Choose Poster Image File'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handlePosterFileChange}
-                        disabled={posterUploading}
-                        className="hidden"
-                      />
-                    </label>
-                    {posterUploading && (
-                      <div className="w-full h-1.5 bg-black rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-[#E50914] transition-all"
-                          style={{ width: `${posterUploadProgress}%` }}
-                        />
-                      </div>
-                    )}
-                    <input
-                      type="url"
-                      required
-                      value={movieForm.posterUrl}
-                      onChange={(e) => setMovieForm({ ...movieForm, posterUrl: e.target.value })}
-                      placeholder="https://firebasestorage.googleapis.com/..."
-                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Video File Upload to Firebase Storage */}
-              <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-gray-200 font-bold flex items-center gap-1.5">
-                    <UploadCloud className="w-4 h-4 text-[#E50914]" />
-                    <span>Movie Video File (Firebase Storage or MP4 URL) *</span>
-                  </label>
-                  {movieForm.videoUrl && !videoUploading && (
-                    <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Ready
-                    </span>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#E50914]/20 hover:bg-[#E50914]/30 border border-[#E50914]/40 text-white font-semibold cursor-pointer transition-colors">
-                      <UploadCloud className="w-4 h-4 text-[#E50914]" />
-                      <span>{videoUploading ? 'Uploading Video...' : 'Upload Video File (.mp4 / video)'}</span>
-                      <input
-                        type="file"
-                        accept="video/*"
-                        onChange={handleVideoFileChange}
-                        disabled={videoUploading}
-                        className="hidden"
-                      />
-                    </label>
-                    {videoUploading && (
-                      <span className="text-[11px] text-amber-300 font-mono">{videoUploadStatusText}</span>
-                    )}
-                  </div>
-                  {videoUploading && (
-                    <div className="w-full h-1.5 bg-black rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-[#E50914] transition-all"
-                        style={{ width: `${videoUploadProgress}%` }}
-                      />
-                    </div>
                   )}
                   <input
                     type="url"
-                    required={!movieForm.link480p.trim() && !movieForm.link720p.trim() && !movieForm.link1080p.trim()}
-                    value={movieForm.videoUrl}
+                    value={movieForm.posterUrl}
                     onChange={(e) => {
-                      if (movieFastStart?.url === '__local__') setMovieFastStart(null);
-                      setMovieForm({ ...movieForm, videoUrl: e.target.value });
+                      setMovieFieldErrors((prev) => ({ ...prev, posterUrl: false }));
+                      setMovieForm({ ...movieForm, posterUrl: e.target.value });
                     }}
-                    placeholder="https://firebasestorage.googleapis.com/..."
+                    placeholder="https://..."
                     className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                   />
-                  <FastStartStatusBadge result={movieFastStart?.result ?? null} />
-                  <FirebaseCorsStatusBadge
-                    urls={[
-                      movieForm.videoUrl,
-                      movieForm.link480p,
-                      movieForm.link720p,
-                      movieForm.link1080p,
-                      movieForm.backupVideoUrl,
-                    ]}
-                  />
                 </div>
-              </div>
-
-              {/* Separate Quality Links (480pLink, 720pLink, 1080pLink) */}
-              <QualityLinksFields
-                link480p={movieForm.link480p}
-                link720p={movieForm.link720p}
-                link1080p={movieForm.link1080p}
-                onChange={(field, value) => setMovieForm({ ...movieForm, [field]: value })}
-              />
-
-              {/* Backup Link (Legacy link) */}
-              <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
-                <label className="block text-gray-200 font-bold">
-                  Backup Link <span className="text-gray-400 font-normal">(Legacy link — Optional)</span>
-                </label>
-                <input
-                  type="url"
-                  value={movieForm.backupVideoUrl}
-                  onChange={(e) => setMovieForm({ ...movieForm, backupVideoUrl: e.target.value })}
-                  placeholder="https://... or http://... backup stream if main link fails"
-                  className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                />
-                <p className="text-[10px] text-gray-400">
-                  If the main movie link fails, the player automatically tries this Backup Link.
-                </p>
-              </div>
-
-              {/* Optional Trailer URL */}
-              <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2">
-                <label className="block text-gray-200 font-bold">
-                  Trailer URL <span className="text-gray-400 font-normal">(Optional — YouTube or Video Link)</span>
-                </label>
-                <input
-                  type="url"
-                  value={movieForm.trailerUrl}
-                  onChange={(e) => setMovieForm({ ...movieForm, trailerUrl: e.target.value })}
-                  placeholder="https://www.youtube.com/watch?v=... or direct MP4 link"
-                  className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                />
-                <p className="text-[10px] text-gray-500">
-                  Leave empty to hide the Trailer button for this movie.
-                </p>
+                {movieFieldErrors.posterUrl && (
+                  <p className="text-[11px] text-red-400">Poster URL is required.</p>
+                )}
               </div>
 
               {/* Description */}
@@ -4114,74 +4472,257 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </label>
                 <textarea
                   rows={3}
-                  required
                   value={movieForm.description}
-                  onChange={(e) => setMovieForm({ ...movieForm, description: e.target.value })}
+                  onChange={(e) => {
+                    setMovieFieldErrors((prev) => ({ ...prev, description: false }));
+                    setMovieForm({ ...movieForm, description: e.target.value });
+                  }}
                   placeholder="Enter movie description..."
-                  className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                  className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                    movieFieldErrors.description
+                      ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                      : 'border-white/10 focus:border-[#E50914]'
+                  }`}
                 />
+                {movieFieldErrors.description && (
+                  <p className="text-[11px] text-red-400 mt-1">Description is required.</p>
+                )}
               </div>
 
-              {/* VJ Audio Track */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-red-950/20 border border-red-500/20 rounded-xl">
-                <div>
-                  <label className="block text-red-400 font-bold mb-1">VJ Commentator (Uganda)</label>
-                  <select
-                    value={movieForm.vjName}
-                    onChange={(e) => setMovieForm({ ...movieForm, vjName: e.target.value })}
-                    className="w-full bg-[#181822] text-white p-2 rounded-lg border border-white/10 focus:outline-none"
-                  >
-                    {NAMED_VJS.map((vj) => (
-                      <option key={vj} value={vj}>
-                        {vj}
-                      </option>
-                    ))}
-                    <option value="Other VJs">Other VJs</option>
-                    <option value="Original English">Original Studio Track</option>
-                  </select>
+              {/* Streaming MP4 Links (480p / 720p / 1080p) + Download MKV (optional) */}
+              <div
+                className={`p-3.5 rounded-2xl bg-[#181822] border space-y-3 ${
+                  movieFieldErrors.streams
+                    ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                    : 'border-white/10'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-gray-200 font-bold">
+                    Streaming MP4 Links (H.264 + AAC ONLY) <span className="text-red-500">*</span>
+                  </span>
+                  <span className="text-[10px] text-emerald-300 font-semibold">
+                    Direct MP4 URLs
+                  </span>
                 </div>
 
-                <div>
-                  <label className="block text-red-400 font-bold mb-1">Commentary Language</label>
+                {[
+                  { label: '480p MP4', field: 'link480p' as const },
+                  { label: '720p MP4', field: 'link720p' as const },
+                  { label: '1080p MP4', field: 'link1080p' as const },
+                ].map((tier) => {
+                  const val = movieForm[tier.field];
+                  return (
+                    <div key={tier.field} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-semibold text-gray-300">
+                          {tier.label}
+                        </label>
+                        <label className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#E50914]/25 hover:bg-[#E50914]/40 text-white cursor-pointer border border-[#E50914]/40">
+                          {videoUploading && tier.field === 'link720p'
+                            ? `${videoUploadProgress}%`
+                            : `Upload ${tier.label.split(' ')[0]}`}
+                          <input
+                            type="file"
+                            accept=".mp4,.mkv,video/*,video/x-matroska"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              if (isMkvFile(file)) {
+                                showToast(MKV_UPLOAD_WARNING);
+                              }
+                              setVideoUploading(true);
+                              setVideoUploadProgress(0);
+                              try {
+                                const url = await uploadFileToStorage(file, 'videos', (pct) => {
+                                  setVideoUploadProgress(Math.round(pct));
+                                });
+                                setMovieFieldErrors((prev) => ({ ...prev, streams: false }));
+                                setMovieForm((prev) => ({ ...prev, [tier.field]: url }));
+                                showToast(`${tier.label} uploaded!`);
+                              } catch (err) {
+                                const realErr = formatRealError(err);
+                                setMovieSaveError(realErr);
+                                showToast(realErr);
+                              } finally {
+                                setVideoUploading(false);
+                              }
+                            }}
+                            disabled={videoUploading}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                      <input
+                        type="url"
+                        value={val}
+                        onChange={(e) => {
+                          setMovieFieldErrors((prev) => ({ ...prev, streams: false }));
+                          setMovieForm({ ...movieForm, [tier.field]: e.target.value });
+                        }}
+                        placeholder={`https://... ${tier.label} link`}
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                      />
+                      {isMkvUrl(val) && (
+                        <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{MKV_UPLOAD_WARNING}</span>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {movieFieldErrors.streams && (
+                  <p className="text-[11px] text-red-400 font-semibold">
+                    Enter at least one MP4 streaming link (480p MP4, 720p MP4, or 1080p MP4).
+                  </p>
+                )}
+
+                <div className="pt-2 border-t border-white/10 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-amber-300">
+                      Download MKV (optional)
+                    </label>
+                    <label className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 cursor-pointer border border-amber-400/40">
+                      Upload MKV
+                      <input
+                        type="file"
+                        accept=".mkv,video/x-matroska"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          setVideoUploading(true);
+                          setVideoUploadProgress(0);
+                          try {
+                            const url = await uploadFileToStorage(file, 'videos', (pct) => {
+                              setVideoUploadProgress(Math.round(pct));
+                            });
+                            setMovieForm((prev) => ({ ...prev, downloadMkvUrl: url }));
+                            showToast('MKV download file uploaded!');
+                          } catch (err) {
+                            const realErr = formatRealError(err);
+                            setMovieSaveError(realErr);
+                            showToast(realErr);
+                          } finally {
+                            setVideoUploading(false);
+                          }
+                        }}
+                        disabled={videoUploading}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                   <input
-                    type="text"
-                    value={movieForm.vjLanguage}
-                    onChange={(e) => setMovieForm({ ...movieForm, vjLanguage: e.target.value })}
-                    placeholder="Luganda"
-                    className="w-full bg-[#181822] text-white p-2 rounded-lg border border-white/10 focus:outline-none"
+                    type="url"
+                    value={movieForm.downloadMkvUrl}
+                    onChange={(e) => setMovieForm({ ...movieForm, downloadMkvUrl: e.target.value })}
+                    placeholder="https://... .mkv link for Download / VLC"
+                    className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
                   />
                 </div>
               </div>
 
-              {/* Flags */}
-              <div className="flex flex-wrap items-center gap-4 pt-1">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={movieForm.isTrending}
-                    onChange={(e) => setMovieForm({ ...movieForm, isTrending: e.target.checked })}
-                    className="rounded accent-[#E50914]"
-                  />
-                  <span>Mark as Trending</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={movieForm.isFeatured}
-                    onChange={(e) => setMovieForm({ ...movieForm, isFeatured: e.target.checked })}
-                    className="rounded accent-[#E50914]"
-                  />
-                  <span>Feature in Hero Carousel</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={movieForm.isUgandanExclusive}
-                    onChange={(e) => setMovieForm({ ...movieForm, isUgandanExclusive: e.target.checked })}
-                    className="rounded accent-[#E50914]"
-                  />
-                  <span>Ugandan Exclusive 🇺🇬</span>
-                </label>
+              {/* Optional Genre, VJ, Trailer & Flags */}
+              <div className="rounded-2xl bg-[#181822] border border-white/10 p-3 space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setShowMovieExtras((prev) => !prev)}
+                  className="w-full flex items-center justify-between text-left text-xs font-bold text-gray-300 hover:text-white cursor-pointer"
+                >
+                  <span>More Options (Genre, VJ, Trailer URL, Flags)</span>
+                  <span className="text-[11px] text-gray-400">{showMovieExtras ? 'Hide' : 'Show'}</span>
+                </button>
+
+                {showMovieExtras && (
+                  <div className="space-y-3 pt-2 border-t border-white/10">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-gray-300 font-semibold mb-1">Genre</label>
+                        <select
+                          value={movieForm.genre}
+                          onChange={(e) => setMovieForm({ ...movieForm, genre: e.target.value as Genre })}
+                          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none"
+                        >
+                          <option value="Action">Action</option>
+                          <option value="Drama">Drama</option>
+                          <option value="Sci-Fi">Sci-Fi</option>
+                          <option value="Comedy">Comedy</option>
+                          <option value="Ugandan Hits">Ugandan Hits 🇺🇬</option>
+                          <option value="Thriller">Thriller</option>
+                          <option value="Animation">Animation</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-gray-300 font-semibold mb-1">Duration</label>
+                        <input
+                          type="text"
+                          value={movieForm.duration}
+                          onChange={(e) => setMovieForm({ ...movieForm, duration: e.target.value })}
+                          placeholder="1h 45m"
+                          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-gray-300 font-semibold mb-1">VJ Commentator</label>
+                        <select
+                          value={movieForm.vjName}
+                          onChange={(e) => setMovieForm({ ...movieForm, vjName: e.target.value })}
+                          className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none"
+                        >
+                          {NAMED_VJS.map((vj) => (
+                            <option key={vj} value={vj}>{vj}</option>
+                          ))}
+                          <option value="Other VJs">Other VJs</option>
+                          <option value="Original English">Original Studio Track</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-gray-300 font-semibold mb-1">Trailer URL (Optional)</label>
+                      <input
+                        type="url"
+                        value={movieForm.trailerUrl}
+                        onChange={(e) => setMovieForm({ ...movieForm, trailerUrl: e.target.value })}
+                        placeholder="https://www.youtube.com/watch?v=... or MP4"
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none font-mono text-[11px]"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={movieForm.isTrending}
+                          onChange={(e) => setMovieForm({ ...movieForm, isTrending: e.target.checked })}
+                          className="rounded accent-[#E50914]"
+                        />
+                        <span>Trending</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={movieForm.isFeatured}
+                          onChange={(e) => setMovieForm({ ...movieForm, isFeatured: e.target.checked })}
+                          className="rounded accent-[#E50914]"
+                        />
+                        <span>Featured</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={movieForm.isUgandanExclusive}
+                          onChange={(e) => setMovieForm({ ...movieForm, isUgandanExclusive: e.target.checked })}
+                          className="rounded accent-[#E50914]"
+                        />
+                        <span>Ugandan Exclusive</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
@@ -4198,7 +4739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   className="px-6 py-2.5 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 flex items-center gap-2 cursor-pointer"
                 >
                   {savingMovie && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>{editingMovie ? 'Save Changes' : 'Publish to Firestore'}</span>
+                  <span>{editingMovie ? 'Save Changes' : 'Save Movie'}</span>
                 </button>
               </div>
             </form>
@@ -4207,7 +4748,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         </div>
       )}
 
-      {/* FORM MODAL 2: ADD TV SHOW / EPISODE */}
+      {/* FORM MODAL 2: ADD / EDIT TV SHOW & EPISODE */}
       {isAddTVShowModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
           <div className="relative w-full max-w-xl bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8">
@@ -4215,55 +4756,210 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               <div className="flex items-center gap-2">
                 <Tv className="w-5 h-5 text-[#E50914]" />
                 <h3 className="text-lg font-bold text-white font-['Outfit']">
-                  Add TV Show & Episode
+                  {editingTVShow ? `Edit TV Show: ${editingTVShow.title}` : 'Add TV Show & Episode'}
                 </h3>
               </div>
               <button
-                onClick={() => setIsAddTVShowModalOpen(false)}
+                onClick={() => {
+                  setIsAddTVShowModalOpen(false);
+                  setEditingTVShow(null);
+                  setEditingEpisodeKey('__new__');
+                }}
                 className="p-1 rounded-lg text-gray-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-gray-300 font-semibold mb-1">
-                  TV Show Title <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={tvShowForm.title}
-                  onChange={(e) => setTvShowForm({ ...tvShowForm, title: e.target.value })}
-                  placeholder="e.g. Kampala Hustle: The Series"
-                  className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-                />
+            <form noValidate onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
+              {tvSaveError && (
+                <div className="p-3 rounded-xl bg-red-950/60 border border-red-500 text-red-200 text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{tvSaveError}</span>
+                </div>
+              )}
+
+              {editingTVShow && editingTVShow.seasons.length > 0 && (
+                <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-2">
+                  <label className="block text-gray-300 font-bold">
+                    Select Episode to Edit (or Add New Episode)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={editingEpisodeKey}
+                      onChange={(e) => {
+                        const key = e.target.value;
+                        setEditingEpisodeKey(key);
+                        setTvFieldErrors({});
+                        if (key === '__new__') {
+                          const lastSea = editingTVShow.seasons[editingTVShow.seasons.length - 1];
+                          setTvShowForm((prev) => ({
+                            ...prev,
+                            seasonNumber: lastSea?.seasonNumber || 1,
+                            episodeNumber: (lastSea?.episodes.length || 0) + 1,
+                            episodeTitle: '',
+                            videoUrl: '',
+                            link480p: '',
+                            link720p: '',
+                            link1080p: '',
+                            downloadMkvUrl: '',
+                            downloadLink480p: '',
+                            downloadLink720p: '',
+                            downloadLink1080p: '',
+                            backupVideoUrl: ''
+                          }));
+                          return;
+                        }
+                        const [sStr, eStr] = key.split(':');
+                        const sea = editingTVShow.seasons.find((x) => x.seasonNumber === Number(sStr));
+                        const ep = sea?.episodes.find((x) => x.episodeNumber === Number(eStr));
+                        if (ep) {
+                          const ep480 = ep.qualities?.['480p'] || ep.link480p || '';
+                          const ep720 = ep.qualities?.['720p'] || ep.link720p || (!ep.qualities?.['480p'] && !ep.qualities?.['1080p'] ? ep.videoUrl || '' : '');
+                          const ep1080 = ep.qualities?.['1080p'] || ep.link1080p || '';
+                          const epMkv = ep.downloadMkvUrl || ep.downloadLink720p || ep.downloadLink480p || ep.downloadLink1080p || '';
+                          setTvShowForm((prev) => ({
+                            ...prev,
+                            seasonNumber: Number(sStr),
+                            episodeNumber: ep.episodeNumber,
+                            episodeTitle: ep.title,
+                            duration: ep.duration || '42m',
+                            synopsis: ep.synopsis || prev.synopsis,
+                            videoUrl: ep.videoUrl || '',
+                            link480p: ep480,
+                            link720p: ep720,
+                            link1080p: ep1080,
+                            downloadMkvUrl: epMkv,
+                            downloadLink480p: ep.downloadLink480p || '',
+                            downloadLink720p: ep.downloadLink720p || epMkv,
+                            downloadLink1080p: ep.downloadLink1080p || '',
+                            backupVideoUrl: ep.backupVideoUrl || ''
+                          }));
+                        }
+                      }}
+                      className="flex-1 bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none"
+                    >
+                      {editingTVShow.seasons.flatMap((sea) =>
+                        sea.episodes.map((ep) => (
+                          <option
+                            key={`${sea.seasonNumber}:${ep.episodeNumber}`}
+                            value={`${sea.seasonNumber}:${ep.episodeNumber}`}
+                          >
+                            S{sea.seasonNumber} · Ep {ep.episodeNumber} — {ep.title}
+                          </option>
+                        ))
+                      )}
+                      <option value="__new__">+ Add New Episode to this Show</option>
+                    </select>
+                    {editingEpisodeKey !== '__new__' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const [sStr, eStr] = editingEpisodeKey.split(':');
+                          if (!window.confirm(`Delete Season ${sStr} Episode ${eStr}?`)) return;
+                          const nextSeasons = editingTVShow.seasons
+                            .map((sea) =>
+                              sea.seasonNumber === Number(sStr)
+                                ? {
+                                    ...sea,
+                                    episodes: sea.episodes.filter(
+                                      (ep) => ep.episodeNumber !== Number(eStr)
+                                    )
+                                  }
+                                : sea
+                            )
+                            .filter((sea) => sea.episodes.length > 0);
+                          try {
+                            await updateTVShow({ ...editingTVShow, seasons: nextSeasons });
+                            setIsAddTVShowModalOpen(false);
+                            setEditingTVShow(null);
+                          } catch (err) {
+                            setTvSaveError(formatRealError(err));
+                          }
+                        }}
+                        className="px-2.5 py-2 rounded-lg bg-red-950/60 hover:bg-red-700 text-red-200 border border-red-500/40 font-bold cursor-pointer shrink-0"
+                        title="Delete Episode"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-gray-300 font-semibold mb-1">
+                    TV Show Title <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={tvShowForm.title}
+                    onChange={(e) => {
+                      setTvFieldErrors((prev) => ({ ...prev, title: false }));
+                      setTvShowForm({ ...tvShowForm, title: e.target.value });
+                    }}
+                    placeholder="e.g. Kampala Hustle: The Series"
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                      tvFieldErrors.title
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
+                  />
+                  {tvFieldErrors.title && (
+                    <p className="text-[11px] text-red-400 mt-1">Show Title is required.</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1">Year</label>
+                  <input
+                    type="number"
+                    min={1900}
+                    max={2100}
+                    value={tvShowForm.year}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, year: Number(e.target.value) })}
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                  />
+                </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-2">
-                <label className="block text-gray-300 font-semibold">
-                  Show Poster (Firebase Storage or URL) <span className="text-red-500">*</span>
-                </label>
-                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer">
-                  <UploadCloud className="w-3.5 h-3.5 text-[#E50914]" />
-                  <span>{tvPosterUploading ? `Uploading ${tvPosterProgress}%...` : 'Upload Poster Image'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleTVPosterUpload}
-                    disabled={tvPosterUploading}
-                    className="hidden"
-                  />
-                </label>
+              <div
+                className={`p-3 rounded-xl bg-[#181822] border space-y-2 ${
+                  tvFieldErrors.poster
+                    ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                    : 'border-white/10'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <label className="block text-gray-300 font-semibold">
+                    Poster URL <span className="text-red-500">*</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer text-[10px] font-bold">
+                    <UploadCloud className="w-3.5 h-3.5 text-[#E50914]" />
+                    <span>{tvPosterUploading ? `${tvPosterProgress}%` : 'Upload Poster'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleTVPosterUpload}
+                      disabled={tvPosterUploading}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
                 <input
                   type="url"
-                  required
                   value={tvShowForm.poster}
-                  onChange={(e) => setTvShowForm({ ...tvShowForm, poster: e.target.value })}
-                  placeholder="https://firebasestorage.googleapis.com/..."
+                  onChange={(e) => {
+                    setTvFieldErrors((prev) => ({ ...prev, poster: false }));
+                    setTvShowForm({ ...tvShowForm, poster: e.target.value });
+                  }}
+                  placeholder="https://..."
                   className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                 />
+                {tvFieldErrors.poster && (
+                  <p className="text-[11px] text-red-400">Poster URL is required.</p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3 p-3 bg-red-950/20 border border-red-500/20 rounded-xl">
@@ -4274,10 +4970,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   <input
                     type="number"
                     min={1}
-                    required
                     value={tvShowForm.seasonNumber}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, seasonNumber: Number(e.target.value) })}
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-sm"
+                    onChange={(e) => {
+                      setTvFieldErrors((prev) => ({ ...prev, seasonNumber: false }));
+                      setTvShowForm({ ...tvShowForm, seasonNumber: Number(e.target.value) });
+                    }}
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-lg border focus:outline-none font-mono text-sm ${
+                      tvFieldErrors.seasonNumber
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
                   />
                 </div>
 
@@ -4288,10 +4990,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   <input
                     type="number"
                     min={1}
-                    required
                     value={tvShowForm.episodeNumber}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, episodeNumber: Number(e.target.value) })}
-                    className="w-full bg-[#181822] text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-sm"
+                    onChange={(e) => {
+                      setTvFieldErrors((prev) => ({ ...prev, episodeNumber: false }));
+                      setTvShowForm({ ...tvShowForm, episodeNumber: Number(e.target.value) });
+                    }}
+                    className={`w-full bg-[#181822] text-white p-2.5 rounded-lg border focus:outline-none font-mono text-sm ${
+                      tvFieldErrors.episodeNumber
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                        : 'border-white/10 focus:border-[#E50914]'
+                    }`}
                   />
                 </div>
               </div>
@@ -4302,116 +5010,140 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </label>
                 <input
                   type="text"
-                  required
                   value={tvShowForm.episodeTitle}
-                  onChange={(e) => setTvShowForm({ ...tvShowForm, episodeTitle: e.target.value })}
+                  onChange={(e) => {
+                    setTvFieldErrors((prev) => ({ ...prev, episodeTitle: false }));
+                    setTvShowForm({ ...tvShowForm, episodeTitle: e.target.value });
+                  }}
                   placeholder="e.g. Pilot: The Nakasero Drop"
+                  className={`w-full bg-[#181822] text-white p-2.5 rounded-xl border focus:outline-none ${
+                    tvFieldErrors.episodeTitle
+                      ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                      : 'border-white/10 focus:border-[#E50914]'
+                  }`}
+                />
+                {tvFieldErrors.episodeTitle && (
+                  <p className="text-[11px] text-red-400 mt-1">Episode Title is required.</p>
+                )}
+              </div>
+
+              <div
+                className={`p-3 rounded-xl bg-[#181822] border space-y-2.5 ${
+                  tvFieldErrors.streams
+                    ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                    : 'border-white/10'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <label className="block text-gray-200 font-bold">
+                    Streaming MP4 Links (H.264 + AAC ONLY) <span className="text-red-500">*</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E50914]/20 hover:bg-[#E50914]/30 text-white cursor-pointer text-[10px] font-bold">
+                    <UploadCloud className="w-3.5 h-3.5 text-[#E50914]" />
+                    <span>{tvVideoUploading ? `${tvVideoProgress}%` : 'Upload Episode MP4'}</span>
+                    <input
+                      type="file"
+                      accept=".mp4,.mkv,video/*,video/x-matroska"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        if (isMkvFile(file)) {
+                          showToast(MKV_UPLOAD_WARNING);
+                        }
+                        setTvVideoUploading(true);
+                        setTvVideoProgress(0);
+                        try {
+                          const url = await uploadFileToStorage(file, 'videos', (p) =>
+                            setTvVideoProgress(Math.round(p))
+                          );
+                          setTvFieldErrors((prev) => ({ ...prev, streams: false }));
+                          setTvShowForm((prev) => ({ ...prev, link720p: url }));
+                          showToast('Episode 720p MP4 uploaded!');
+                        } catch (err) {
+                          const realErr = formatRealError(err);
+                          setTvSaveError(realErr);
+                          showToast(realErr);
+                        } finally {
+                          setTvVideoUploading(false);
+                        }
+                      }}
+                      disabled={tvVideoUploading}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {[
+                  { label: '480p MP4', field: 'link480p' as const },
+                  { label: '720p MP4', field: 'link720p' as const },
+                  { label: '1080p MP4', field: 'link1080p' as const },
+                ].map((tier) => {
+                  const val = tvShowForm[tier.field];
+                  return (
+                    <div key={tier.field} className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-gray-300">
+                        {tier.label}
+                      </label>
+                      <input
+                        type="url"
+                        value={val}
+                        onChange={(e) => {
+                          setTvFieldErrors((prev) => ({ ...prev, streams: false }));
+                          setTvShowForm({ ...tvShowForm, [tier.field]: e.target.value });
+                        }}
+                        placeholder={`https://... ${tier.label}`}
+                        className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
+                      />
+                      {isMkvUrl(val) && (
+                        <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{MKV_UPLOAD_WARNING}</span>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {tvFieldErrors.streams && (
+                  <p className="text-[11px] text-red-400 font-semibold">
+                    Enter at least one MP4 streaming link (480p MP4, 720p MP4, or 1080p MP4).
+                  </p>
+                )}
+
+                <div className="pt-2 border-t border-white/10 space-y-1">
+                  <label className="block text-[11px] font-bold text-amber-300">
+                    Download MKV (optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={tvShowForm.downloadMkvUrl}
+                    onChange={(e) => setTvShowForm({ ...tvShowForm, downloadMkvUrl: e.target.value })}
+                    placeholder="https://... .mkv link for Download / VLC"
+                    className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-400 font-medium mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={tvShowForm.synopsis}
+                  onChange={(e) => setTvShowForm({ ...tvShowForm, synopsis: e.target.value })}
+                  placeholder="Brief show or episode description..."
                   className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
                 />
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-2">
-                <label className="block text-gray-300 font-semibold">
-                  Episode Video (Firebase Storage or URL) <span className="text-red-500">*</span>
-                </label>
-                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#E50914]/20 hover:bg-[#E50914]/30 text-white cursor-pointer">
-                  <UploadCloud className="w-3.5 h-3.5 text-[#E50914]" />
-                  <span>{tvVideoUploading ? `Uploading ${tvVideoProgress}%...` : 'Upload Episode Video'}</span>
-                  <input
-                    type="file"
-                    accept="video/*"
-                    onChange={handleTVVideoUpload}
-                    disabled={tvVideoUploading}
-                    className="hidden"
-                  />
-                </label>
-                <input
-                  type="url"
-                  required={!tvShowForm.link480p.trim() && !tvShowForm.link720p.trim() && !tvShowForm.link1080p.trim()}
-                  value={tvShowForm.videoUrl}
-                  onChange={(e) => {
-                    if (tvFastStart?.url === '__local__') setTvFastStart(null);
-                    setTvShowForm({ ...tvShowForm, videoUrl: e.target.value });
-                  }}
-                  placeholder="https://firebasestorage.googleapis.com/..."
-                  className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                />
-                <FastStartStatusBadge result={tvFastStart?.result ?? null} />
-                <FirebaseCorsStatusBadge
-                  urls={[
-                    tvShowForm.videoUrl,
-                    tvShowForm.link480p,
-                    tvShowForm.link720p,
-                    tvShowForm.link1080p,
-                    tvShowForm.backupVideoUrl,
-                  ]}
-                />
-              </div>
-
-              <QualityLinksFields
-                link480p={tvShowForm.link480p}
-                link720p={tvShowForm.link720p}
-                link1080p={tvShowForm.link1080p}
-                onChange={(field, value) => setTvShowForm({ ...tvShowForm, [field]: value })}
-              />
-
-              <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
-                <label className="block text-gray-300 font-semibold">
-                  Backup Link <span className="text-gray-400 font-normal">(Legacy link — Optional)</span>
-                </label>
-                <input
-                  type="url"
-                  value={tvShowForm.backupVideoUrl}
-                  onChange={(e) => setTvShowForm({ ...tvShowForm, backupVideoUrl: e.target.value })}
-                  placeholder="https://... or http://... backup episode link"
-                  className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                />
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
-                <label className="block text-gray-300 font-semibold">
-                  Show Trailer URL <span className="text-gray-400 font-normal">(Optional — YouTube or Video Link)</span>
-                </label>
-                <input
-                  type="url"
-                  value={tvShowForm.trailerUrl}
-                  onChange={(e) => setTvShowForm({ ...tvShowForm, trailerUrl: e.target.value })}
-                  placeholder="https://www.youtube.com/watch?v=... or direct MP4 link"
-                  className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
-                />
-                <p className="text-[10px] text-gray-500">
-                  Leave empty to hide the Trailer button for this TV show.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-400 font-medium mb-1">Duration</label>
-                  <input
-                    type="text"
-                    value={tvShowForm.duration}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, duration: e.target.value })}
-                    placeholder="45m"
-                    className="w-full bg-[#181822] text-white p-2 rounded-xl border border-white/10 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-gray-400 font-medium mb-1">Episode Synopsis</label>
-                  <input
-                    type="text"
-                    value={tvShowForm.synopsis}
-                    onChange={(e) => setTvShowForm({ ...tvShowForm, synopsis: e.target.value })}
-                    placeholder="Brief storyline..."
-                    className="w-full bg-[#181822] text-white p-2 rounded-xl border border-white/10 focus:outline-none"
-                  />
-                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
                 <button
                   type="button"
-                  onClick={() => setIsAddTVShowModalOpen(false)}
+                  onClick={() => {
+                    setIsAddTVShowModalOpen(false);
+                    setEditingTVShow(null);
+                    setEditingEpisodeKey('__new__');
+                  }}
                   className="px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl cursor-pointer"
                 >
                   Cancel
@@ -4419,9 +5151,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 <button
                   type="submit"
                   disabled={tvPosterUploading || tvVideoUploading || savingTVShow}
-                  className="px-6 py-2 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 cursor-pointer"
+                  className="px-6 py-2 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 cursor-pointer flex items-center gap-2"
                 >
-                  {savingTVShow ? 'Publishing...' : 'Publish Episode'}
+                  {savingTVShow && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {savingTVShow
+                      ? 'Saving...'
+                      : editingTVShow && editingEpisodeKey !== '__new__'
+                        ? 'Save Changes'
+                        : 'Publish Episode'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -4964,19 +5703,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     </span>
                     <input
                       type="file"
-                      accept="video/*"
+                      accept=".mp4,.mkv,video/*,video/x-matroska"
                       onChange={handlePremiereVideoUpload}
                       className="hidden"
                     />
                   </label>
                 </div>
-                <FastStartStatusBadge result={premiereFastStart?.result ?? null} />
+                <FastStartStatusBadge
+                  result={premiereFastStart?.result ?? null}
+                  streamUrls={[premiereForm.videoUrl, premiereForm.link480p, premiereForm.link720p, premiereForm.link1080p]}
+                  mkvUrls={[premiereForm.downloadLink480p, premiereForm.downloadLink720p, premiereForm.downloadLink1080p]}
+                />
                 <FirebaseCorsStatusBadge
                   urls={[
                     premiereForm.videoUrl,
                     premiereForm.link480p,
                     premiereForm.link720p,
                     premiereForm.link1080p,
+                    premiereForm.downloadLink480p,
+                    premiereForm.downloadLink720p,
+                    premiereForm.downloadLink1080p,
                     premiereForm.backupVideoUrl,
                   ]}
                 />
@@ -4986,7 +5732,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 link480p={premiereForm.link480p}
                 link720p={premiereForm.link720p}
                 link1080p={premiereForm.link1080p}
+                downloadLink480p={premiereForm.downloadLink480p}
+                downloadLink720p={premiereForm.downloadLink720p}
+                downloadLink1080p={premiereForm.downloadLink1080p}
                 onChange={(field, value) => setPremiereForm({ ...premiereForm, [field]: value })}
+                onLocalInspect={(res) => setPremiereFastStart({ url: '__local__', result: res })}
+                onToast={showToast}
               />
 
               <div>

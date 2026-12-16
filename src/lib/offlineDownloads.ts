@@ -185,12 +185,21 @@ export function isHttpMixedContentUrl(rawUrl: string): boolean {
   return /^http:\/\//i.test((rawUrl || '').trim());
 }
 
+export function buildVideoProxyUrl(
+  rawUrl: string,
+  options: { probe?: boolean; faststart?: boolean } = {}
+): string {
+  let url = `/proxy?url=${encodeURIComponent(rawUrl.trim())}`;
+  if (options.probe) url += '&probe=1';
+  if (options.faststart) url += '&faststart=1';
+  return url;
+}
+
 export function buildHttpsVideoProxyUrl(
   rawUrl: string,
-  options: { probe?: boolean } = {}
+  options: { probe?: boolean; faststart?: boolean } = {}
 ): string {
-  const base = `/api/video-proxy?url=${encodeURIComponent(rawUrl.trim())}`;
-  return options.probe ? `${base}&probe=1` : base;
+  return buildVideoProxyUrl(rawUrl, options);
 }
 
 export function measureWebLocalStorageBytes(): number {

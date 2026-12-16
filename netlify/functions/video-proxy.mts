@@ -11,7 +11,6 @@
  * - Rejects HTML error pages cleanly with JSON error reasons instead of feeding HTML to <video>
  */
 
-const MAX_REDIRECTS = 5;
 const UPSTREAM_TIMEOUT_MS = 8000;
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -126,6 +125,8 @@ export function validateProxyTargetUrl(rawUrl: string): URL {
   return parsed;
 }
 
+const MAX_PROXY_REDIRECTS = 5;
+
 async function fetchWithSafeRedirects(
   initialUrl: string,
   method: 'GET' | 'HEAD',
@@ -133,11 +134,12 @@ async function fetchWithSafeRedirects(
   signal: AbortSignal
 ): Promise<Response> {
   let currentUrl = initialUrl;
+  let currentMethod: 'GET' | 'HEAD' = method;
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+  for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop++) {
     const validated = validateProxyTargetUrl(currentUrl);
     const upstream = await fetch(validated.toString(), {
-      method,
+      method: currentMethod,
       redirect: 'manual',
       signal,
       headers,
@@ -145,23 +147,50 @@ async function fetchWithSafeRedirects(
 
     if (upstream.status >= 300 && upstream.status < 400) {
       const location = upstream.headers.get('location');
-      if (!location) {
-        throw new Error('Upstream redirect missing location header');
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
       }
-      currentUrl = new URL(location, validated).toString();
+      if (!location) {
+        throw new Error('Upstream redirect missing Location header');
+      }
+      const nextUrl = new URL(location, validated).toString();
+      validateProxyTargetUrl(nextUrl);
+      currentUrl = nextUrl;
+      if (upstream.status === 303 && currentMethod === 'HEAD') {
+        currentMethod = 'GET';
+      }
       continue;
     }
 
     return upstream;
   }
 
-  throw new Error('Too many redirects from video host');
+  throw new Error('Too many redirects while fetching video stream');
+}
+
+function isDisallowedOriginContentType(rawType: string): boolean {
+  const normalized = (rawType || '').split(';')[0].trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.startsWith('text/') ||
+    normalized.includes('html') ||
+    normalized.includes('xhtml') ||
+    normalized.includes('json') ||
+    normalized.includes('xml') ||
+    normalized.includes('javascript') ||
+    normalized.startsWith('image/')
+  );
 }
 
 function inferVideoContentType(rawType: string, targetUrl: string): string {
   const normalized = (rawType || '').split(';')[0].trim().toLowerCase();
   if (normalized.startsWith('video/') || normalized.startsWith('audio/')) {
     return normalized;
+  }
+  if (normalized === 'application/mp4') {
+    return 'video/mp4';
   }
   const lowerUrl = targetUrl.toLowerCase();
   if (lowerUrl.includes('.m3u8')) return 'application/vnd.apple.mpegurl';
@@ -336,9 +365,61 @@ async function readHeadBytes(body: ReadableStream<Uint8Array> | null, maxBytes =
   return merged;
 }
 
+function looksLikeHtmlOrErrorPayload(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.byteLength === 0) return false;
+  const textSample = new TextDecoder().decode(bytes.subarray(0, 128)).trim().toLowerCase();
+  return (
+    textSample.startsWith('<!doctype') ||
+    textSample.startsWith('<html') ||
+    textSample.startsWith('<head') ||
+    textSample.startsWith('<body') ||
+    textSample.startsWith('<?xml') ||
+    (textSample.startsWith('{') && (textSample.includes('"ok"') || textSample.includes('"error"')))
+  );
+}
+
+function prependFirstChunkStream(
+  firstChunk: Uint8Array,
+  reader: ReadableStreamDefaultReader<Uint8Array>
+): ReadableStream<Uint8Array> {
+  let sentFirst = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!sentFirst) {
+        sentFirst = true;
+        if (firstChunk.byteLength > 0) {
+          controller.enqueue(firstChunk);
+          return;
+        }
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        reader.releaseLock();
+        controller.close();
+        return;
+      }
+      if (value) {
+        controller.enqueue(value);
+      }
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } catch {
+        // ignore
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    },
+  });
+}
+
 export default async function handler(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
+    return new Response(null, { status: 200, headers: buildCorsHeaders(req) });
   }
 
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -438,20 +519,16 @@ export default async function handler(req: Request): Promise<Response> {
 
     clearTimeout(timeoutTimer);
 
-    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
-
-    if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+    const rawCt = upstream.headers.get('content-type') || '';
+    const contentType = rawCt.split(';')[0].trim().toLowerCase();
+    const finalUrlStr = upstream.url || validatedInitial.toString();
+    const finalHost = (() => {
       try {
-        await upstream.body?.cancel();
+        return new URL(finalUrlStr).host;
       } catch {
-        // ignore
+        return validatedInitial.host;
       }
-      return jsonResponse(req, 502, {
-        ok: false,
-        status: upstream.status,
-        error: `Video server (${validatedInitial.host}) returned a web/error page instead of a video stream (HTTP ${upstream.status}).`,
-      });
-    }
+    })();
 
     if (upstream.status === 416 && !isProbe && !isFastStartCheck) {
       try {
@@ -474,10 +551,33 @@ export default async function handler(req: Request): Promise<Response> {
       } catch {
         // ignore
       }
-      return jsonResponse(req, upstream.status >= 400 ? upstream.status : 502, {
+      const isExpiredOrMissing =
+        upstream.status === 404 ||
+        upstream.status === 410 ||
+        upstream.status === 403 ||
+        upstream.status === 401;
+      return jsonResponse(req, 502, {
         ok: false,
         status: upstream.status,
-        error: `Video server (${validatedInitial.host}) returned HTTP ${upstream.status}${upstream.statusText ? ` (${upstream.statusText})` : ''}.`,
+        isExpiredOrMissing,
+        error: isExpiredOrMissing
+          ? 'Link is HTML / 404 / Expired'
+          : `Worker got HTTP ${upstream.status}${upstream.statusText ? ` (${upstream.statusText})` : ''} from ${finalHost}`,
+      });
+    }
+
+    if (isDisallowedOriginContentType(contentType)) {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
+      }
+      return jsonResponse(req, 502, {
+        ok: false,
+        status: upstream.status,
+        contentType,
+        isHtml: true,
+        error: 'Link is HTML / 404 / Expired',
       });
     }
 
@@ -501,27 +601,43 @@ export default async function handler(req: Request): Promise<Response> {
     }
 
     if (isProbe) {
-      try {
-        await upstream.body?.cancel();
-      } catch {
-        // ignore
+      // Peek up to 128 bytes when MIME is generic so disguised HTML/JSON error pages are caught
+      if (
+        upstream.body &&
+        (!contentType || contentType === 'application/octet-stream' || contentType === 'binary/octet-stream')
+      ) {
+        const peek = await readHeadBytes(upstream.body, 128);
+        if (looksLikeHtmlOrErrorPayload(peek)) {
+          return jsonResponse(req, 502, {
+            ok: false,
+            status: upstream.status,
+            isHtml: true,
+            error: 'Link is HTML / 404 / Expired',
+          });
+        }
+      } else {
+        try {
+          await upstream.body?.cancel();
+        } catch {
+          // ignore
+        }
       }
       return jsonResponse(req, 200, {
         ok: true,
         status: upstream.status,
-        contentType: inferVideoContentType(contentType, validatedInitial.toString()),
+        contentType: inferVideoContentType(contentType, finalUrlStr),
         contentLength: resolvedTotalBytes ? String(resolvedTotalBytes) : rawContentLength || null,
       });
     }
 
-    const outContentType = inferVideoContentType(contentType, validatedInitial.toString());
+    const outContentType = inferVideoContentType(contentType, finalUrlStr);
     const responseHeaders = buildCorsHeaders(req, {
       'Content-Type': outContentType,
       'Content-Disposition': 'inline',
       'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no',
       'X-Content-Type-Options': 'nosniff',
-      'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+      'Accept-Ranges': 'bytes',
     });
 
     const contentLength = upstream.headers.get('content-length');
@@ -558,8 +674,79 @@ export default async function handler(req: Request): Promise<Response> {
       });
     }
 
-    return new Response(upstream.body, {
-      status: upstream.status === 206 ? 206 : 200,
+    // If browser requested a bounded range starting at 0 (e.g. bytes=0-1000) and origin ignored Range (200),
+    // return 206 + exact requested slice and cancel the remaining upstream stream immediately.
+    const boundedRangeMatch = rangeHeader ? rangeHeader.match(/^bytes=0-(\d+)$/i) : null;
+    if (upstream.status === 200 && boundedRangeMatch?.[1]) {
+      const reqEnd = Number(boundedRangeMatch[1]);
+      if (Number.isFinite(reqEnd) && reqEnd >= 0 && reqEnd <= 4 * 1024 * 1024) {
+        const sliced = await readHeadBytes(upstream.body, reqEnd + 1);
+        if (looksLikeHtmlOrErrorPayload(sliced)) {
+          return jsonResponse(req, 502, {
+            ok: false,
+            status: upstream.status,
+            isHtml: true,
+            error: 'Link is HTML / 404 / Expired',
+          });
+        }
+        const actualEnd = Math.max(0, sliced.byteLength - 1);
+        responseHeaders.set('Content-Length', String(sliced.byteLength));
+        responseHeaders.set(
+          'Content-Range',
+          `bytes 0-${actualEnd}/${parsedLength ? String(parsedLength) : '*'}`
+        );
+        return new Response(sliced.slice().buffer, {
+          status: 206,
+          headers: responseHeaders,
+        });
+      }
+    }
+
+    // Check first chunk if origin returned generic binary/empty Content-Type so HTML error pages return 502 JSON instead of fake video
+    let streamBody: ReadableStream<Uint8Array> = upstream.body;
+    if (!contentType || contentType === 'application/octet-stream' || contentType === 'binary/octet-stream') {
+      const reader = upstream.body.getReader();
+      const first = await reader.read();
+      if (first.done || !first.value) {
+        reader.releaseLock();
+        return jsonResponse(req, 502, {
+          ok: false,
+          status: upstream.status,
+          error: 'Link is HTML / 404 / Expired',
+        });
+      }
+      if (looksLikeHtmlOrErrorPayload(first.value)) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        reader.releaseLock();
+        return jsonResponse(req, 502, {
+          ok: false,
+          status: upstream.status,
+          isHtml: true,
+          error: 'Link is HTML / 404 / Expired',
+        });
+      }
+      streamBody = prependFirstChunkStream(first.value, reader);
+    }
+
+    let responseStatus = upstream.status === 206 ? 206 : 200;
+    if (
+      responseStatus === 200 &&
+      rangeHeader &&
+      /^bytes=0-\s*$/i.test(rangeHeader.trim()) &&
+      parsedLength &&
+      parsedLength > 0
+    ) {
+      responseStatus = 206;
+      responseHeaders.set('Content-Range', `bytes 0-${parsedLength - 1}/${parsedLength}`);
+      responseHeaders.set('Content-Length', String(parsedLength));
+    }
+
+    return new Response(streamBody, {
+      status: responseStatus,
       headers: responseHeaders,
     });
   } catch (err) {

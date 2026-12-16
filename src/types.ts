@@ -60,6 +60,9 @@ export interface MusicVideo {
   link480p?: string;
   link720p?: string;
   link1080p?: string;
+  downloadLink480p?: string;
+  downloadLink720p?: string;
+  downloadLink1080p?: string;
   backupVideoUrl?: string;
   category: MusicCategory;
   duration: string;
@@ -84,6 +87,9 @@ export interface Premiere {
   link480p?: string;
   link720p?: string;
   link1080p?: string;
+  downloadLink480p?: string;
+  downloadLink720p?: string;
+  downloadLink1080p?: string;
   backupVideoUrl?: string;
   vjName?: string;
   genre?: string;
@@ -139,6 +145,12 @@ export interface VJTrack {
   commentaryQuotes: string[];
 }
 
+export interface QualityLinksMap {
+  '480p'?: string;
+  '720p'?: string;
+  '1080p'?: string;
+}
+
 export interface Movie {
   id: string;
   title: string;
@@ -148,6 +160,7 @@ export interface Movie {
   rating: number; // e.g. 8.7
   ageRating: '13+' | '16+' | '18+' | 'PG';
   quality: '4K UHD' | '1080p FHD' | '720p HD';
+  poster?: string;
   posterUrl: string;
   backdropUrl: string;
   description?: string;
@@ -155,9 +168,14 @@ export interface Movie {
   director: string;
   cast: string[];
   videoUrl: string;
+  qualities?: QualityLinksMap;
   link480p?: string;
   link720p?: string;
   link1080p?: string;
+  downloadMkvUrl?: string;
+  downloadLink480p?: string;
+  downloadLink720p?: string;
+  downloadLink1080p?: string;
   backupVideoUrl?: string;
   trailerUrl?: string;
   fileSizeMb: number;
@@ -183,9 +201,14 @@ export interface Episode {
   duration: string;
   thumbnailUrl: string;
   videoUrl: string;
+  qualities?: QualityLinksMap;
   link480p?: string;
   link720p?: string;
   link1080p?: string;
+  downloadMkvUrl?: string;
+  downloadLink480p?: string;
+  downloadLink720p?: string;
+  downloadLink1080p?: string;
   backupVideoUrl?: string;
   synopsis: string;
   fileSizeMb: number;
@@ -205,8 +228,10 @@ export interface TVShow {
   rating: number;
   ageRating: '13+' | '16+' | '18+' | 'PG';
   quality: '4K UHD' | '1080p FHD' | '720p HD';
+  poster?: string;
   posterUrl: string;
   backdropUrl: string;
+  description?: string;
   synopsis: string;
   creator: string;
   cast: string[];
@@ -247,9 +272,14 @@ export interface PlayableItem {
   seasonNumber?: number;
   episodeNumber?: number;
   videoUrl: string;
+  qualities?: QualityLinksMap;
   link480p?: string;
   link720p?: string;
   link1080p?: string;
+  downloadMkvUrl?: string;
+  downloadLink480p?: string;
+  downloadLink720p?: string;
+  downloadLink1080p?: string;
   backupVideoUrl?: string;
   posterUrl: string;
   backdropUrl?: string;

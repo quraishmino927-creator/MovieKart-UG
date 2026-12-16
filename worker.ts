@@ -1,13 +1,13 @@
 /**
  * Cloudflare Worker Entry (moviekart-ug.quraishmino927.workers.dev)
  *
- * - /api/video-proxy and /.netlify/functions/video-proxy:
- *   Streams HTTP mixed-content video URLs via true 206 Partial Content Range passthrough
- *   without buffering or downloading the whole file.
+ * - /proxy?url=ENCODED_VIDEO_URL (and /api/video-proxy, /.netlify/functions/video-proxy):
+ *   Proxies external video URLs (Telegram, Firebase Storage, HTTP/HTTPS) with 302 redirects,
+ *   206 Partial Content Range passthrough, CORS headers, and 502 JSON on HTML/403/404.
  * - /api/drive-download and /.netlify/functions/drive-download:
- *   Used only for offline Drive saves (HTTPS Drive/Firebase links play DIRECT in <video>).
+ *   Used for offline Drive saves.
  * - /api/health: health check.
- * - All other routes fall through to Cloudflare Static Assets (SPA dist/).
+ * - All other routes (/, /admin, etc.) serve the MovieKart SPA via Cloudflare Static Assets.
  */
 import videoProxyHandler from './netlify/functions/video-proxy.mts';
 import driveDownloadHandler from './netlify/functions/drive-download.mts';
@@ -38,7 +38,11 @@ export default {
       );
     }
 
-    if (pathname === '/api/video-proxy' || pathname === '/.netlify/functions/video-proxy') {
+    if (
+      pathname === '/proxy' ||
+      pathname === '/api/video-proxy' ||
+      pathname === '/.netlify/functions/video-proxy'
+    ) {
       return videoProxyHandler(request);
     }
 

@@ -1,13 +1,132 @@
 import { extractGoogleDriveFileId } from './offlineDownloads';
 import { isYouTubeUrl } from './liveChannels';
 
+export type DetectedVideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9' | 'unknown';
+
 export interface Mp4FastStartResult {
-  status: 'faststart' | 'slow_moov_end' | 'not_mp4' | 'unknown' | 'checking';
+  status: 'faststart' | 'slow_moov_end' | 'not_mp4' | 'mkv' | 'unknown' | 'checking';
   isMp4: boolean;
+  isMkv?: boolean;
   isFastStart: boolean;
   moovPosition: 'start' | 'end' | 'unknown';
   warning?: string;
+  mkvWarning?: string;
+  codec?: DetectedVideoCodec;
+  codecLabel?: string;
   totalBytes?: number | null;
+}
+
+export const MKV_UPLOAD_WARNING =
+  'MKV may not play on phones. Convert to MP4 on cloudconvert.com for streaming.';
+
+export const CODEC_CHECK_GUIDE =
+  'Codec: H.264 + AAC = Will play, HEVC/H.265 = May not play on phones';
+
+export function isMkvUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const fullPath = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    return (
+      /\.mkv($|[?#&])/i.test(parsed.pathname) ||
+      /%2f[^&]*\.mkv/i.test(fullPath) ||
+      /[?&](?:file|filename|name)=[^&]*\.mkv/i.test(fullPath) ||
+      /\.mkv(?:$|\b)/i.test(decodeURIComponent(parsed.pathname))
+    );
+  } catch {
+    return /\.mkv($|[?#])/i.test(trimmed.toLowerCase());
+  }
+}
+
+export function isMkvFile(file: File): boolean {
+  const name = (file.name || '').toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return name.endsWith('.mkv') || type.includes('matroska') || type.includes('mkv');
+}
+
+function bytesContainAsciiToken(bytes: Uint8Array, token: string): boolean {
+  if (!bytes || bytes.length < token.length) return false;
+  const target = Array.from(token).map((ch) => ch.charCodeAt(0));
+  outer: for (let i = 0; i <= bytes.length - target.length; i++) {
+    for (let j = 0; j < target.length; j++) {
+      if (bytes[i + j] !== target[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function isEbmlMkvHeader(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.length < 4) return false;
+  return (
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  );
+}
+
+export function formatCodecResult(codec: DetectedVideoCodec): {
+  codec: DetectedVideoCodec;
+  codecLabel: string;
+} {
+  switch (codec) {
+    case 'h264':
+      return { codec: 'h264', codecLabel: 'Codec: H.264 = Will play' };
+    case 'hevc':
+      return { codec: 'hevc', codecLabel: 'Codec: HEVC/H.265 = May not play on phones' };
+    case 'av1':
+      return { codec: 'av1', codecLabel: 'Codec: AV1 (newer phones only — H.264 recommended)' };
+    case 'vp9':
+      return { codec: 'vp9', codecLabel: 'Codec: VP9 (H.264 MP4 recommended for all phones)' };
+    default:
+      return { codec: 'unknown', codecLabel: CODEC_CHECK_GUIDE };
+  }
+}
+
+export function detectCodecFromHeaderBytes(bytes: Uint8Array): {
+  codec: DetectedVideoCodec;
+  codecLabel: string;
+} {
+  if (!bytes || bytes.length < 12) {
+    return formatCodecResult('unknown');
+  }
+
+  // HEVC / H.265 tokens (MP4 sample entries + Matroska CodecID)
+  if (
+    bytesContainAsciiToken(bytes, 'V_MPEGH/ISO/HEVC') ||
+    bytesContainAsciiToken(bytes, 'hvc1') ||
+    bytesContainAsciiToken(bytes, 'hev1')
+  ) {
+    return formatCodecResult('hevc');
+  }
+
+  // H.264 / AVC tokens (MP4 sample entries + Matroska CodecID)
+  if (
+    bytesContainAsciiToken(bytes, 'V_MPEG4/ISO/AVC') ||
+    bytesContainAsciiToken(bytes, 'avc1') ||
+    bytesContainAsciiToken(bytes, 'avc3') ||
+    bytesContainAsciiToken(bytes, 'avcC')
+  ) {
+    return formatCodecResult('h264');
+  }
+
+  if (
+    bytesContainAsciiToken(bytes, 'V_AV1') ||
+    bytesContainAsciiToken(bytes, 'av01')
+  ) {
+    return formatCodecResult('av1');
+  }
+
+  if (
+    bytesContainAsciiToken(bytes, 'V_VP9') ||
+    bytesContainAsciiToken(bytes, 'vp09')
+  ) {
+    return formatCodecResult('vp9');
+  }
+
+  return formatCodecResult('unknown');
 }
 
 const KNOWN_TOP_ATOMS = new Set([
@@ -27,11 +146,26 @@ const KNOWN_TOP_ATOMS = new Set([
 
 export function inspectMp4BoxHeaderBytes(bytes: Uint8Array): {
   isMp4: boolean;
+  isMkv: boolean;
   isFastStart: boolean;
   moovPosition: 'start' | 'end' | 'unknown';
+  codec: DetectedVideoCodec;
+  codecLabel: string;
 } {
+  if (isEbmlMkvHeader(bytes)) {
+    const codecInfo = detectCodecFromHeaderBytes(bytes);
+    return {
+      isMp4: false,
+      isMkv: true,
+      isFastStart: true,
+      moovPosition: 'unknown',
+      ...codecInfo,
+    };
+  }
+
   let offset = 0;
   let sawFtyp = false;
+  const codecInfo = detectCodecFromHeaderBytes(bytes);
 
   while (offset + 8 <= bytes.length) {
     const size32 =
@@ -48,12 +182,34 @@ export function inspectMp4BoxHeaderBytes(bytes: Uint8Array): {
     );
 
     if (offset === 0 && !KNOWN_TOP_ATOMS.has(type)) {
-      return { isMp4: false, isFastStart: true, moovPosition: 'unknown' };
+      return {
+        isMp4: false,
+        isMkv: false,
+        isFastStart: true,
+        moovPosition: 'unknown',
+        ...codecInfo,
+      };
     }
 
     if (type === 'ftyp') sawFtyp = true;
-    if (type === 'moov') return { isMp4: true, isFastStart: true, moovPosition: 'start' };
-    if (type === 'mdat') return { isMp4: true, isFastStart: false, moovPosition: 'end' };
+    if (type === 'moov') {
+      return {
+        isMp4: true,
+        isMkv: false,
+        isFastStart: true,
+        moovPosition: 'start',
+        ...codecInfo,
+      };
+    }
+    if (type === 'mdat') {
+      return {
+        isMp4: true,
+        isMkv: false,
+        isFastStart: false,
+        moovPosition: 'end',
+        ...codecInfo,
+      };
+    }
 
     let boxSize = size32;
     if (size32 === 1) {
@@ -81,19 +237,43 @@ export function inspectMp4BoxHeaderBytes(bytes: Uint8Array): {
 
   return {
     isMp4: sawFtyp,
+    isMkv: false,
     isFastStart: true,
     moovPosition: 'unknown',
+    ...codecInfo,
   };
 }
 
 /**
- * Inspects a local File selected in Admin Panel by walking top-level MP4 boxes via tiny 16-byte slices.
+ * Inspects a local File selected in Admin Panel via tiny slices (never loads full file into memory):
+ * - Checks MP4 FastStart (moov before mdat)
+ * - Checks MKV EBML container and shows MKV mobile compatibility warning
+ * - Checks H.264 vs HEVC/H.265 codec inside header slices
  */
 export async function checkLocalVideoFileFastStart(file: File): Promise<Mp4FastStartResult> {
   try {
+    const firstSliceSize = Math.min(file.size, 65536);
+    const firstBytes = new Uint8Array(await file.slice(0, firstSliceSize).arrayBuffer());
+    const looksMkv = isMkvFile(file) || isEbmlMkvHeader(firstBytes);
+
+    if (looksMkv) {
+      const codecInfo = detectCodecFromHeaderBytes(firstBytes);
+      return {
+        status: 'mkv',
+        isMp4: false,
+        isMkv: true,
+        isFastStart: true,
+        moovPosition: 'unknown',
+        mkvWarning: MKV_UPLOAD_WARNING,
+        ...codecInfo,
+        totalBytes: file.size,
+      };
+    }
+
     let offset = 0;
     let sawFtyp = false;
     let hops = 0;
+    let codecInfo = detectCodecFromHeaderBytes(firstBytes);
 
     while (offset + 8 <= file.size && hops < 32) {
       hops++;
@@ -112,34 +292,15 @@ export async function checkLocalVideoFileFastStart(file: File): Promise<Mp4FastS
         return {
           status: 'not_mp4',
           isMp4: false,
+          isMkv: false,
           isFastStart: true,
           moovPosition: 'unknown',
+          ...codecInfo,
           totalBytes: file.size,
         };
       }
 
       if (type === 'ftyp') sawFtyp = true;
-
-      if (type === 'moov') {
-        return {
-          status: 'faststart',
-          isMp4: true,
-          isFastStart: true,
-          moovPosition: 'start',
-          totalBytes: file.size,
-        };
-      }
-
-      if (type === 'mdat') {
-        return {
-          status: 'slow_moov_end',
-          isMp4: true,
-          isFastStart: false,
-          moovPosition: 'end',
-          warning: 'This MP4 will load slow - re-export with FastStart / Web Optimized',
-          totalBytes: file.size,
-        };
-      }
 
       let boxSize = size32;
       if (size32 === 1) {
@@ -158,7 +319,43 @@ export async function checkLocalVideoFileFastStart(file: File): Promise<Mp4FastS
           0;
         boxSize = hi * 4294967296 + lo;
       } else if (size32 === 0) {
-        break;
+        boxSize = file.size - offset;
+      }
+
+      if (type === 'moov') {
+        if (codecInfo.codec === 'unknown') {
+          const moovEnd = Math.min(file.size, offset + Math.min(boxSize || 65536, 131072));
+          const moovBytes = new Uint8Array(await file.slice(offset, moovEnd).arrayBuffer());
+          codecInfo = detectCodecFromHeaderBytes(moovBytes);
+        }
+        return {
+          status: 'faststart',
+          isMp4: true,
+          isMkv: false,
+          isFastStart: true,
+          moovPosition: 'start',
+          ...codecInfo,
+          totalBytes: file.size,
+        };
+      }
+
+      if (type === 'mdat') {
+        // Also inspect tail of file (last 128KB) if moov is at the end to read the codec!
+        if (codecInfo.codec === 'unknown' && file.size > 1024) {
+          const tailStart = Math.max(0, file.size - 131072);
+          const tailBytes = new Uint8Array(await file.slice(tailStart, file.size).arrayBuffer());
+          codecInfo = detectCodecFromHeaderBytes(tailBytes);
+        }
+        return {
+          status: 'slow_moov_end',
+          isMp4: true,
+          isMkv: false,
+          isFastStart: false,
+          moovPosition: 'end',
+          warning: 'This MP4 will load slow - re-export with FastStart / Web Optimized',
+          ...codecInfo,
+          totalBytes: file.size,
+        };
       }
 
       if (!Number.isFinite(boxSize) || boxSize < 8) break;
@@ -168,35 +365,53 @@ export async function checkLocalVideoFileFastStart(file: File): Promise<Mp4FastS
     return {
       status: sawFtyp ? 'unknown' : 'not_mp4',
       isMp4: sawFtyp,
+      isMkv: false,
       isFastStart: true,
       moovPosition: 'unknown',
+      ...codecInfo,
       totalBytes: file.size,
     };
   } catch {
     return {
       status: 'unknown',
       isMp4: false,
+      isMkv: isMkvFile(file),
       isFastStart: true,
       moovPosition: 'unknown',
+      mkvWarning: isMkvFile(file) ? MKV_UPLOAD_WARNING : undefined,
+      codec: 'unknown',
+      codecLabel: CODEC_CHECK_GUIDE,
       totalBytes: file.size,
     };
   }
 }
 
 /**
- * Checks remote MP4 URL for FastStart (moov before mdat) using a tiny 64KB Range request.
- * For HTTPS links, tries direct CORS Range first before falling back to /api/video-proxy?faststart=1.
+ * Checks remote MP4 URL for FastStart (moov before mdat) & codec using a tiny 64KB Range request.
+ * Never fetches MKV URLs via fetch/blob — immediately reports MKV warning for .mkv links.
  */
 export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastStartResult> {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
     return { status: 'unknown', isMp4: false, isFastStart: true, moovPosition: 'unknown' };
   }
+  if (isMkvUrl(trimmed)) {
+    return {
+      status: 'mkv',
+      isMp4: false,
+      isMkv: true,
+      isFastStart: true,
+      moovPosition: 'unknown',
+      mkvWarning: MKV_UPLOAD_WARNING,
+      codec: 'unknown',
+      codecLabel: CODEC_CHECK_GUIDE,
+    };
+  }
   if (isYouTubeUrl(trimmed) || extractGoogleDriveFileId(trimmed)) {
     return { status: 'not_mp4', isMp4: false, isFastStart: true, moovPosition: 'unknown' };
   }
 
-  // Try direct 64KB Range check on HTTPS links first (no Worker needed if CORS allows)
+  // Try direct 64KB Range check on HTTPS MP4 links first (no Worker needed if CORS allows)
   if (/^https:\/\//i.test(trimmed)) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
@@ -215,13 +430,29 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
         const cr = directRes.headers.get('content-range') || '';
         const crMatch = cr.match(/\/(\d+)\s*$/);
         const totalBytes = crMatch?.[1] ? Number(crMatch[1]) : null;
+        if (parsed.isMkv) {
+          return {
+            status: 'mkv',
+            isMp4: false,
+            isMkv: true,
+            isFastStart: true,
+            moovPosition: 'unknown',
+            mkvWarning: MKV_UPLOAD_WARNING,
+            codec: parsed.codec,
+            codecLabel: parsed.codecLabel,
+            totalBytes,
+          };
+        }
         if (parsed.isMp4 && parsed.moovPosition === 'end') {
           return {
             status: 'slow_moov_end',
             isMp4: true,
+            isMkv: false,
             isFastStart: false,
             moovPosition: 'end',
             warning: 'This MP4 will load slow - re-export with FastStart / Web Optimized',
+            codec: parsed.codec,
+            codecLabel: parsed.codecLabel,
             totalBytes,
           };
         }
@@ -229,8 +460,11 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
           return {
             status: 'faststart',
             isMp4: true,
+            isMkv: false,
             isFastStart: true,
             moovPosition: 'start',
+            codec: parsed.codec,
+            codecLabel: parsed.codecLabel,
             totalBytes,
           };
         }
@@ -242,7 +476,7 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
 
   try {
     const res = await fetch(
-      `/api/video-proxy?url=${encodeURIComponent(trimmed)}&faststart=1`,
+      `/proxy?url=${encodeURIComponent(trimmed)}&faststart=1`,
       { cache: 'no-store' }
     );
     const data = await res.json().catch(() => null);
@@ -254,10 +488,13 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
       return {
         status: 'slow_moov_end',
         isMp4: true,
+        isMkv: false,
         isFastStart: false,
         moovPosition: 'end',
         warning:
           data.warning || 'This MP4 will load slow - re-export with FastStart / Web Optimized',
+        codec: 'unknown',
+        codecLabel: CODEC_CHECK_GUIDE,
         totalBytes: typeof data.totalBytes === 'number' ? data.totalBytes : null,
       };
     }
@@ -266,8 +503,11 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
       return {
         status: 'faststart',
         isMp4: true,
+        isMkv: false,
         isFastStart: true,
         moovPosition: 'start',
+        codec: 'unknown',
+        codecLabel: CODEC_CHECK_GUIDE,
         totalBytes: typeof data.totalBytes === 'number' ? data.totalBytes : null,
       };
     }
@@ -275,6 +515,7 @@ export async function checkRemoteMp4FastStart(rawUrl: string): Promise<Mp4FastSt
     return {
       status: data.isMp4 ? 'unknown' : 'not_mp4',
       isMp4: Boolean(data.isMp4),
+      isMkv: false,
       isFastStart: true,
       moovPosition: 'unknown',
       totalBytes: typeof data.totalBytes === 'number' ? data.totalBytes : null,
