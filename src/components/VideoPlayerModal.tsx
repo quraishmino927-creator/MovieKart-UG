@@ -21,6 +21,7 @@ import { Episode, Movie, MusicVideo, TVShow, VJTrack } from '../types';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
   buildVideoProxyUrl,
+  detectVideoHost,
   getOfflineVideoRecord,
   toDirectPlayableVideoUrl
 } from '../lib/offlineDownloads';
@@ -30,11 +31,10 @@ type ActiveQuality = '480p' | '720p' | '1080p';
 
 const QUALITIES: ActiveQuality[] = ['480p', '720p', '1080p'];
 
-function isBigBuckBunnyTestUrl(rawUrl: string): boolean {
-  return /big[_.\s-]*buck[_.\s-]*bunny/i.test((rawUrl || '').trim());
-}
+const HOST_UNAVAILABLE_ERROR =
+  'Host deleted this video or still processing. Open Original Link';
 
-function getSimpleVideoErrorLabel(code?: number): string {
+function getDriveErrorLabel(code?: number): string {
   switch (code) {
     case 4:
       return 'SRC_NOT_SUPPORTED';
@@ -209,7 +209,9 @@ export const VideoPlayerModal: React.FC = () => {
   const isPlayingLocalOffline = Boolean(item?.offlineOnly && localOfflineUrl);
   const missingOfflineBlob = Boolean(item?.offlineOnly && !checkingOfflineBlob && !localOfflineUrl);
 
-  const isYouTube = !item?.offlineOnly && isYouTubeUrl(activeRawUrl);
+  const hostInfo = detectVideoHost(activeRawUrl);
+  const isDriveLink = hostInfo.kind === 'drive';
+  const isYouTube = !item?.offlineOnly && (hostInfo.kind === 'youtube' || isYouTubeUrl(activeRawUrl));
 
   useEffect(() => {
     if (!isYouTube || !activeRawUrl) {
@@ -232,37 +234,49 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(activeRawUrl) : '';
 
-  // PLAYER RULE:
-  // - All external links (Telegram, Firebase Storage, http, https) stream via /proxy?url=ENCODED_LINK.
-  // - Direct <video src> ONLY for BigBuckBunny test links (plus local IndexedDB blob when offlineOnly).
-  const normalizedExternalUrl = activeRawUrl ? toDirectPlayableVideoUrl(activeRawUrl) : '';
-  const isDirectBigBuckBunny = Boolean(normalizedExternalUrl && isBigBuckBunnyTestUrl(normalizedExternalUrl));
+  // PLAYER ROUTING RULES:
+  // 1. drive.google.com -> extract Drive ID & stream via /proxy?url=ENCODED_LINK
+  // 2. .mp4 / .m3u8 / r2.dev -> Play DIRECT in <video src="link"> (no conversion)
+  // 3. streamtape / filemoon / mixdrop / doodstream / voe -> Play via /proxy?url=ENCODED_LINK
+  // 4. Anything else -> Try via /proxy?url=ENCODED_LINK as fallback
+  const trimmedActiveUrl = (activeRawUrl || '').trim();
+  const proxyTargetUrl = isDriveLink
+    ? toDirectPlayableVideoUrl(trimmedActiveUrl)
+    : trimmedActiveUrl;
+
+  const isDirectStream = Boolean(
+    trimmedActiveUrl &&
+      !isYouTube &&
+      !item?.offlineOnly &&
+      !isDriveLink &&
+      !hostInfo.isEmbedHost &&
+      hostInfo.isDirectStream
+  );
   const usesWorkerProxy = Boolean(
-    normalizedExternalUrl && !isYouTube && !item?.offlineOnly && !isDirectBigBuckBunny
+    trimmedActiveUrl && !isYouTube && !item?.offlineOnly && !isDirectStream
   );
 
   const effectiveVideoSrc = (() => {
     if (item?.offlineOnly) return localOfflineUrl;
-    if (!normalizedExternalUrl || isYouTube) return '';
+    if (!trimmedActiveUrl || isYouTube) return '';
     if (usesWorkerProxy) {
-      const proxied = buildVideoProxyUrl(normalizedExternalUrl);
+      const proxied = buildVideoProxyUrl(proxyTargetUrl);
       return reloadNonce > 0 ? `${proxied}&mk_r=${reloadNonce}` : proxied;
     }
     if (reloadNonce > 0) {
-      const sep = normalizedExternalUrl.includes('?') ? '&' : '?';
-      return `${normalizedExternalUrl}${sep}mk_r=${reloadNonce}`;
+      const sep = trimmedActiveUrl.includes('?') ? '&' : '?';
+      return `${trimmedActiveUrl}${sep}mk_r=${reloadNonce}`;
     }
-    return normalizedExternalUrl;
+    return trimmedActiveUrl;
   })();
 
   const streamKey = `${item?.id || 'none'}:${activeQuality}:${effectiveVideoSrc}:${reloadNonce}`;
   activeStreamKeyRef.current = streamKey;
 
   const safeOriginalExternalUrl = (() => {
-    const candidate = toDirectPlayableVideoUrl((activeRawUrl || '').trim());
-    if (!candidate) return '';
+    if (!trimmedActiveUrl) return '';
     try {
-      const parsed = new URL(candidate);
+      const parsed = new URL(trimmedActiveUrl);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         return parsed.toString();
       }
@@ -634,7 +648,7 @@ export const VideoPlayerModal: React.FC = () => {
           />
         ) : (
           <>
-            {/* NATIVE VIDEO ELEMENT: streams external links via /proxy?url=ENCODED_LINK (direct only for BigBuckBunny) */}
+            {/* NATIVE VIDEO ELEMENT: Drive/Embed hosts/fallback via /proxy?url=...; .mp4/.m3u8/r2.dev direct */}
             <video
               key={item.id}
               ref={videoRef}
@@ -677,12 +691,11 @@ export const VideoPlayerModal: React.FC = () => {
               onError={() => {
                 const errKey = streamKey;
                 const code = videoRef.current?.error?.code;
-                const label = getSimpleVideoErrorLabel(code);
+                const driveLabel = getDriveErrorLabel(code);
                 const rawIsMkv = isMkvUrl(activeRawUrl);
 
-                // Inspect /proxy JSON first so real upstream errors (HTML / 404 / Expired) surface accurately
-                if (usesWorkerProxy && normalizedExternalUrl) {
-                  fetch(buildVideoProxyUrl(normalizedExternalUrl, { probe: true }), {
+                if (!item?.offlineOnly && proxyTargetUrl) {
+                  fetch(buildVideoProxyUrl(proxyTargetUrl, { probe: true }), {
                     cache: 'no-store'
                   })
                     .then((res) => res.json().catch(() => null))
@@ -690,10 +703,31 @@ export const VideoPlayerModal: React.FC = () => {
                       if (activeStreamKeyRef.current !== errKey) return;
                       if (data && data.ok === false) {
                         setIsMkvError(false);
+                        if (!isDriveLink) {
+                          if (
+                            data.isHtml ||
+                            data.isExpiredOrMissing ||
+                            data.status === 404 ||
+                            data.status === 403 ||
+                            data.status === 410 ||
+                            data.status === 401
+                          ) {
+                            setPlaybackError(HOST_UNAVAILABLE_ERROR);
+                            return;
+                          }
+                          const msg =
+                            typeof data.error === 'string' && data.error.trim()
+                              ? data.error.trim()
+                              : HOST_UNAVAILABLE_ERROR;
+                          setPlaybackError(
+                            /SRC_NOT_SUPPORTED/i.test(msg) ? HOST_UNAVAILABLE_ERROR : msg
+                          );
+                          return;
+                        }
                         setPlaybackError(
                           typeof data.error === 'string' && data.error.trim()
                             ? data.error.trim()
-                            : `Cannot play - ${label}`
+                            : `Cannot play - ${driveLabel}`
                         );
                         return;
                       }
@@ -703,7 +737,9 @@ export const VideoPlayerModal: React.FC = () => {
                         return;
                       }
                       setIsMkvError(false);
-                      setPlaybackError(`Cannot play - ${label}`);
+                      setPlaybackError(
+                        isDriveLink ? `Cannot play - ${driveLabel}` : HOST_UNAVAILABLE_ERROR
+                      );
                     })
                     .catch(() => {
                       if (activeStreamKeyRef.current !== errKey) return;
@@ -713,7 +749,9 @@ export const VideoPlayerModal: React.FC = () => {
                         return;
                       }
                       setIsMkvError(false);
-                      setPlaybackError(`Cannot play - ${label}`);
+                      setPlaybackError(
+                        isDriveLink ? `Cannot play - ${driveLabel}` : HOST_UNAVAILABLE_ERROR
+                      );
                     });
                   return;
                 }
@@ -725,7 +763,9 @@ export const VideoPlayerModal: React.FC = () => {
                 }
 
                 setIsMkvError(false);
-                setPlaybackError(`Cannot play - ${label}`);
+                setPlaybackError(
+                  isDriveLink ? `Cannot play - ${driveLabel}` : HOST_UNAVAILABLE_ERROR
+                );
               }}
               className="w-full h-full object-contain bg-black"
             />

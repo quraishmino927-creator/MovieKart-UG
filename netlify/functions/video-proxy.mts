@@ -11,9 +11,10 @@
  * - Rejects HTML error pages cleanly with JSON error reasons instead of feeding HTML to <video>
  */
 
-const UPSTREAM_TIMEOUT_MS = 8000;
+const UPSTREAM_TIMEOUT_MS = 12000;
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const HOST_UNAVAILABLE_MSG = 'Host deleted this video or still processing. Open Original Link';
 
 function buildCorsHeaders(_req: Request, extra: Record<string, string> = {}): Headers {
   return new Headers({
@@ -126,37 +127,406 @@ export function validateProxyTargetUrl(rawUrl: string): URL {
 }
 
 const MAX_PROXY_REDIRECTS = 5;
+const MAX_HTML_FOLLOW_HOPS = 3;
 
-async function fetchWithSafeRedirects(
-  initialUrl: string,
-  method: 'GET' | 'HEAD',
-  headers: Record<string, string>,
-  signal: AbortSignal
-): Promise<Response> {
-  let currentUrl = initialUrl;
-  let currentMethod: 'GET' | 'HEAD' = method;
+function collectCookieHeader(res: Response, existingCookie = ''): string {
+  const jar = new Map<string, string>();
+  if (existingCookie) {
+    for (const part of existingCookie.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx > 0) {
+        jar.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+      }
+    }
+  }
 
-  for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop++) {
-    const validated = validateProxyTargetUrl(currentUrl);
-    const upstream = await fetch(validated.toString(), {
-      method: currentMethod,
-      redirect: 'manual',
-      signal,
-      headers,
-    });
+  const getSetCookie = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+  const setCookies =
+    typeof getSetCookie === 'function'
+      ? getSetCookie.call(res.headers)
+      : res.headers.get('set-cookie')
+        ? [res.headers.get('set-cookie') as string]
+        : [];
 
-    if (upstream.status >= 300 && upstream.status < 400) {
-      const location = upstream.headers.get('location');
+  for (const raw of setCookies) {
+    const firstPair = raw.split(';')[0] || '';
+    const idx = firstPair.indexOf('=');
+    if (idx > 0) {
+      jar.set(firstPair.slice(0, idx).trim(), firstPair.slice(idx + 1).trim());
+    }
+  }
+
+  return Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function decodeHtmlEntities(val: string): string {
+  return val
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\\\//g, '/');
+}
+
+function extractDriveFileIdFromUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (!host.includes('drive.google.com') && !host.includes('drive.usercontent.google.com')) {
+      return null;
+    }
+    const pathMatch = parsed.pathname.match(/\/file\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,120})/i);
+    if (pathMatch?.[1]) return pathMatch[1];
+    const idParam = parsed.searchParams.get('id');
+    if (idParam && /^[A-Za-z0-9_-]{10,120}$/.test(idParam)) return idParam;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function extractDriveVideoUrlFromHtml(
+  html: string,
+  currentUrl: string,
+  cookieHeader: string
+): string | null {
+  const fileId = extractDriveFileIdFromUrl(currentUrl);
+  if (!fileId) return null;
+
+  const formMatch = html.match(
+    /<form[^>]+id=["']download-form["'][^>]*action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i
+  );
+  if (formMatch?.[1]) {
+    try {
+      const actionUrl = new URL(decodeHtmlEntities(formMatch[1]), 'https://drive.google.com');
+      const formInner = formMatch[2] || '';
+      const inputRegex = /<input[^>]+type=["']hidden["'][^>]*>/gi;
+      let match: RegExpExecArray | null;
+      while ((match = inputRegex.exec(formInner)) !== null) {
+        const tag = match[0];
+        const name = tag.match(/name=["']([^"']+)["']/i)?.[1];
+        const value = tag.match(/value=["']([^"']*)["']/i)?.[1];
+        if (name) {
+          actionUrl.searchParams.set(decodeHtmlEntities(name), decodeHtmlEntities(value ?? ''));
+        }
+      }
+      if (!actionUrl.searchParams.has('id')) actionUrl.searchParams.set('id', fileId);
+      if (!actionUrl.searchParams.has('export')) actionUrl.searchParams.set('export', 'download');
+      if (!actionUrl.searchParams.has('confirm')) actionUrl.searchParams.set('confirm', 't');
+      return validateProxyTargetUrl(actionUrl.toString()).toString();
+    } catch {
+      // fall through
+    }
+  }
+
+  const confirmFromHtml =
+    html.match(/name=["']confirm["']\s+value=["']([^"']+)["']/i)?.[1] ||
+    html.match(/[?&]confirm=([0-9A-Za-z_-]+)/i)?.[1];
+  const uuidFromHtml =
+    html.match(/name=["']uuid["']\s+value=["']([^"']+)["']/i)?.[1] ||
+    html.match(/[?&]uuid=([0-9A-Za-z_-]+)/i)?.[1];
+  const warningCookieToken = cookieHeader.match(/download_warning_[^=]+=\s*([^;\s]+)/i)?.[1];
+  const token = confirmFromHtml || warningCookieToken;
+
+  if (
+    token ||
+    html.toLowerCase().includes('virus scan') ||
+    html.toLowerCase().includes('download anyway') ||
+    new URL(currentUrl).hostname.toLowerCase() === 'drive.google.com'
+  ) {
+    const confirmUrl = new URL('https://drive.usercontent.google.com/download');
+    confirmUrl.searchParams.set('id', fileId);
+    confirmUrl.searchParams.set('export', 'download');
+    confirmUrl.searchParams.set('confirm', token || 't');
+    if (uuidFromHtml) confirmUrl.searchParams.set('uuid', uuidFromHtml);
+    return confirmUrl.toString();
+  }
+
+  return null;
+}
+
+function evaluateSafeStringConcatExpr(expr: string): string | null {
+  const parts = expr.split('+').map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  let out = '';
+  for (const part of parts) {
+    const litMatch = part.match(/^\(*['"]([^'"]*)['"]\)*((?:\.substring\(\d+(?:,\s*\d+)?\))*)$/);
+    if (!litMatch) return null;
+    let val = litMatch[1];
+    const subs = litMatch[2] || '';
+    const subRegex = /\.substring\((\d+)(?:,\s*(\d+))?\)/g;
+    let sm: RegExpExecArray | null;
+    while ((sm = subRegex.exec(subs)) !== null) {
+      const start = Number(sm[1]);
+      const end = sm[2] !== undefined ? Number(sm[2]) : undefined;
+      val = val.substring(start, end);
+    }
+    out += val;
+  }
+  return out || null;
+}
+
+function extractStreamtapeVideoUrl(html: string, currentUrl: string): string | null {
+  const innerRegex = /getElementById\(\s*['"](?:no)?(?:robot|ideoo)link['"]\s*\)\.innerHTML\s*=\s*([^;\n<]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = innerRegex.exec(html)) !== null) {
+    const rhs = (match[1] || '').trim();
+    const evaluated = evaluateSafeStringConcatExpr(rhs);
+    if (evaluated && evaluated.includes('get_video')) {
+      const withProto = evaluated.startsWith('//') ? `https:${evaluated}` : evaluated;
       try {
-        await upstream.body?.cancel();
+        const resolved = new URL(decodeHtmlEntities(withProto), currentUrl);
+        if (!resolved.searchParams.has('stream')) {
+          resolved.searchParams.set('stream', '1');
+        }
+        return validateProxyTargetUrl(resolved.toString()).toString();
+      } catch {
+        // continue
+      }
+    }
+  }
+
+  const directGetVideo = html.match(/((?:https?:)?\/\/[^"'\s<>]*\/get_video\?id=[^"'\s<>]+)/i);
+  if (directGetVideo?.[1]) {
+    try {
+      const resolved = new URL(
+        directGetVideo[1].startsWith('//') ? `https:${directGetVideo[1]}` : decodeHtmlEntities(directGetVideo[1]),
+        currentUrl
+      );
+      if (!resolved.searchParams.has('stream')) {
+        resolved.searchParams.set('stream', '1');
+      }
+      return validateProxyTargetUrl(resolved.toString()).toString();
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
+}
+
+async function resolveVideoUrlFromHtmlPage(
+  html: string,
+  currentUrl: string,
+  cookieHeader: string,
+  signal: AbortSignal
+): Promise<string | null> {
+  const host = (() => {
+    try {
+      return new URL(currentUrl).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  })();
+
+  // 1. Google Drive HTML confirmation
+  if (host.includes('drive.google.com') || host.includes('drive.usercontent.google.com')) {
+    const driveNext = extractDriveVideoUrlFromHtml(html, currentUrl, cookieHeader);
+    if (driveNext && driveNext !== currentUrl) {
+      return driveNext;
+    }
+  }
+
+  // 2. Streamtape HTML extraction (safe literal/substring parser, no eval)
+  if (host.includes('streamtape') || host.includes('strtape') || html.includes('get_video?id=')) {
+    const tapeUrl = extractStreamtapeVideoUrl(html, currentUrl);
+    if (tapeUrl && tapeUrl !== currentUrl) {
+      return tapeUrl;
+    }
+  }
+
+  // 3. Doodstream /pass_md5/ resolver
+  const passMd5Match = html.match(/\/pass_md5\/([A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)/);
+  if (passMd5Match?.[0]) {
+    try {
+      const md5Url = new URL(passMd5Match[0], currentUrl);
+      validateProxyTargetUrl(md5Url.toString());
+      const md5Headers: Record<string, string> = {
+        'User-Agent': DESKTOP_UA,
+        Referer: currentUrl,
+      };
+      if (cookieHeader) md5Headers.Cookie = cookieHeader;
+      const md5Res = await fetch(md5Url.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+        headers: md5Headers,
+      });
+      if (md5Res.ok) {
+        const basePrefix = (await md5Res.text()).trim();
+        if (/^https?:\/\//i.test(basePrefix)) {
+          const token = passMd5Match[1].split('/')[1] || '';
+          const candidate = `${basePrefix}moviekart?token=${encodeURIComponent(token)}&expiry=${Date.now()}`;
+          return validateProxyTargetUrl(candidate).toString();
+        }
+      } else {
+        await md5Res.body?.cancel().catch(() => {});
+      }
+    } catch {
+      // fall through to generic extractors
+    }
+  }
+
+  // 4. Meta refresh redirect
+  const metaRefresh = html.match(
+    /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)["']/i
+  );
+  if (metaRefresh?.[1]) {
+    try {
+      const resolved = new URL(decodeHtmlEntities(metaRefresh[1]), currentUrl).toString();
+      if (resolved !== currentUrl) {
+        return validateProxyTargetUrl(resolved).toString();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 5. <video src>, <source src>, or OpenGraph video URL
+  const mediaTagMatch =
+    html.match(/<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<video[^>]+src=["']([^"']+)["']/i) ||
+    html.match(/<source[^>]+src=["']([^"']+)["']/i);
+  if (mediaTagMatch?.[1]) {
+    const raw = decodeHtmlEntities(mediaTagMatch[1].trim());
+    if (raw && !raw.startsWith('blob:') && !raw.startsWith('data:')) {
+      try {
+        const resolved = new URL(raw, currentUrl).toString();
+        if (resolved !== currentUrl) {
+          return validateProxyTargetUrl(resolved).toString();
+        }
       } catch {
         // ignore
       }
+    }
+  }
+
+  // 6. Direct .mp4 / .m3u8 media URL inside scripts/JSON player config (Filemoon / MixDrop / VOE / generic)
+  const embeddedRegex =
+    /["'](https?:\\?\/\\?\/[^"'\s<>]+\.(?:mp4|m3u8)(?:\?[^"'\s<>]*)?)["']/gi;
+  let embMatch: RegExpExecArray | null;
+  while ((embMatch = embeddedRegex.exec(html)) !== null) {
+    const rawCandidate = decodeHtmlEntities(embMatch[1]);
+    const lowerCandidate = rawCandidate.toLowerCase();
+    if (
+      lowerCandidate.includes('favicon') ||
+      lowerCandidate.includes('preview') ||
+      lowerCandidate.includes('thumb')
+    ) {
+      continue;
+    }
+    try {
+      const resolved = new URL(rawCandidate, currentUrl).toString();
+      if (resolved !== currentUrl) {
+        return validateProxyTargetUrl(resolved).toString();
+      }
+    } catch {
+      // keep searching
+    }
+  }
+
+  return null;
+}
+
+async function resolveVideoUpstream(params: {
+  initialUrl: string;
+  initialMethod: 'GET' | 'HEAD';
+  rangeHeader: string | null;
+  ifRange: string | null;
+  isFastStartCheck: boolean;
+  isProbe: boolean;
+  signal: AbortSignal;
+}): Promise<{
+  upstream: Response;
+  finalUrl: string;
+  cookieHeader: string;
+}> {
+  let currentUrl = params.initialUrl;
+  let currentMethod = params.initialMethod;
+  let cookieHeader = '';
+  let redirectsUsed = 0;
+  let htmlHopsUsed = 0;
+  let referer: string | null = null;
+  const visited = new Set<string>([currentUrl]);
+
+  for (let step = 0; step < MAX_PROXY_REDIRECTS + MAX_HTML_FOLLOW_HOPS + 2; step++) {
+    const validated = validateProxyTargetUrl(currentUrl);
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': DESKTOP_UA,
+      Accept: 'video/*,application/octet-stream;q=0.9,text/html;q=0.8,*/*;q=0.5',
+      'Accept-Encoding': 'identity',
+    };
+    if (cookieHeader) reqHeaders.Cookie = cookieHeader;
+    if (referer) reqHeaders.Referer = referer;
+
+    if (params.rangeHeader) {
+      reqHeaders.Range = params.rangeHeader;
+    } else if (params.isFastStartCheck) {
+      reqHeaders.Range = 'bytes=0-65535';
+    } else if (params.isProbe) {
+      reqHeaders.Range = 'bytes=0-1023';
+    }
+
+    if (params.ifRange && reqHeaders.Range) {
+      reqHeaders['If-Range'] = params.ifRange;
+    }
+
+    let upstream = await fetch(validated.toString(), {
+      method: currentMethod,
+      redirect: 'manual',
+      signal: params.signal,
+      headers: reqHeaders,
+    });
+    cookieHeader = collectCookieHeader(upstream, cookieHeader);
+
+    // Some origin servers reject HEAD (403/405); retry as 1-byte Range GET
+    if (currentMethod === 'HEAD' && (upstream.status === 403 || upstream.status === 405)) {
+      await upstream.body?.cancel().catch(() => {});
+      currentMethod = 'GET';
+      upstream = await fetch(validated.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: params.signal,
+        headers: { ...reqHeaders, Range: reqHeaders.Range || 'bytes=0-0' },
+      });
+      cookieHeader = collectCookieHeader(upstream, cookieHeader);
+    }
+
+    if (
+      (params.isProbe || params.isFastStartCheck) &&
+      (upstream.status === 416 || upstream.status === 501) &&
+      reqHeaders.Range
+    ) {
+      await upstream.body?.cancel().catch(() => {});
+      const noRangeHeaders = { ...reqHeaders };
+      delete noRangeHeaders.Range;
+      delete noRangeHeaders['If-Range'];
+      upstream = await fetch(validated.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: params.signal,
+        headers: noRangeHeaders,
+      });
+      cookieHeader = collectCookieHeader(upstream, cookieHeader);
+    }
+
+    // Handle 301 / 302 / 303 / 307 / 308 redirects (up to 5 times)
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get('location');
+      await upstream.body?.cancel().catch(() => {});
       if (!location) {
         throw new Error('Upstream redirect missing Location header');
       }
-      const nextUrl = new URL(location, validated).toString();
-      validateProxyTargetUrl(nextUrl);
+      redirectsUsed++;
+      if (redirectsUsed > MAX_PROXY_REDIRECTS) {
+        throw new Error('Too many redirects while resolving video stream');
+      }
+      const nextUrl = validateProxyTargetUrl(new URL(location, validated).toString()).toString();
+      referer = validated.toString();
       currentUrl = nextUrl;
       if (upstream.status === 303 && currentMethod === 'HEAD') {
         currentMethod = 'GET';
@@ -164,10 +534,59 @@ async function fetchWithSafeRedirects(
       continue;
     }
 
-    return upstream;
+    // Check if upstream returned HTML — DO NOT immediately block HTML, follow to video file!
+    const rawCt = upstream.headers.get('content-type') || '';
+    const ct = rawCt.split(';')[0].trim().toLowerCase();
+    if (!params.isFastStartCheck && upstream.ok && (ct.includes('html') || ct === 'text/plain')) {
+      if (currentMethod === 'HEAD' || (upstream.status === 206 && reqHeaders.Range)) {
+        await upstream.body?.cancel().catch(() => {});
+        const fullHtmlHeaders = { ...reqHeaders };
+        delete fullHtmlHeaders.Range;
+        delete fullHtmlHeaders['If-Range'];
+        upstream = await fetch(validated.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: params.signal,
+          headers: fullHtmlHeaders,
+        });
+        cookieHeader = collectCookieHeader(upstream, cookieHeader);
+        currentMethod = 'GET';
+      }
+
+      const htmlBytes = await readHeadBytes(upstream.body, 262144);
+      const htmlText = new TextDecoder().decode(htmlBytes);
+
+      if (htmlHopsUsed < MAX_HTML_FOLLOW_HOPS) {
+        const nextVideoUrl = await resolveVideoUrlFromHtmlPage(
+          htmlText,
+          validated.toString(),
+          cookieHeader,
+          params.signal
+        );
+        if (nextVideoUrl && !visited.has(nextVideoUrl)) {
+          visited.add(nextVideoUrl);
+          htmlHopsUsed++;
+          referer = validated.toString();
+          currentUrl = nextVideoUrl;
+          continue;
+        }
+      }
+
+      // Still HTML with no resolvable video file — synthesize an empty HTML response marker
+      return {
+        upstream: new Response(null, {
+          status: upstream.status,
+          headers: { 'Content-Type': ct || 'text/html' },
+        }),
+        finalUrl: validated.toString(),
+        cookieHeader,
+      };
+    }
+
+    return { upstream, finalUrl: validated.toString(), cookieHeader };
   }
 
-  throw new Error('Too many redirects while fetching video stream');
+  throw new Error('Too many redirects while resolving video stream');
 }
 
 function isDisallowedOriginContentType(rawType: string): boolean {
@@ -479,56 +898,22 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   try {
-    let upstream = await fetchWithSafeRedirects(
-      validatedInitial.toString(),
-      req.method === 'HEAD' && !isFastStartCheck ? 'HEAD' : 'GET',
-      upstreamHeaders,
-      abortController.signal
-    );
-
-    // Some origin servers reject HEAD (403/405); fall back to a tiny 1-byte Range GET for metadata
-    if (req.method === 'HEAD' && !isFastStartCheck && (upstream.status === 403 || upstream.status === 405)) {
-      try {
-        await upstream.body?.cancel();
-      } catch {
-        // ignore
-      }
-      upstream = await fetchWithSafeRedirects(
-        validatedInitial.toString(),
-        'GET',
-        { ...upstreamHeaders, Range: upstreamHeaders.Range || 'bytes=0-0' },
-        abortController.signal
-      );
-    }
-
-    if ((isProbe || isFastStartCheck) && (upstream.status === 416 || upstream.status === 501) && upstreamHeaders.Range) {
-      try {
-        await upstream.body?.cancel();
-      } catch {
-        // ignore
-      }
-      const noRangeHeaders = { ...upstreamHeaders };
-      delete noRangeHeaders.Range;
-      upstream = await fetchWithSafeRedirects(
-        validatedInitial.toString(),
-        'GET',
-        noRangeHeaders,
-        abortController.signal
-      );
-    }
+    const resolved = await resolveVideoUpstream({
+      initialUrl: validatedInitial.toString(),
+      initialMethod: req.method === 'HEAD' && !isFastStartCheck ? 'HEAD' : 'GET',
+      rangeHeader,
+      ifRange,
+      isFastStartCheck,
+      isProbe,
+      signal: abortController.signal,
+    });
 
     clearTimeout(timeoutTimer);
 
+    const upstream = resolved.upstream;
     const rawCt = upstream.headers.get('content-type') || '';
     const contentType = rawCt.split(';')[0].trim().toLowerCase();
-    const finalUrlStr = upstream.url || validatedInitial.toString();
-    const finalHost = (() => {
-      try {
-        return new URL(finalUrlStr).host;
-      } catch {
-        return validatedInitial.host;
-      }
-    })();
+    const finalUrlStr = resolved.finalUrl || validatedInitial.toString();
 
     if (upstream.status === 416 && !isProbe && !isFastStartCheck) {
       try {
@@ -560,9 +945,7 @@ export default async function handler(req: Request): Promise<Response> {
         ok: false,
         status: upstream.status,
         isExpiredOrMissing,
-        error: isExpiredOrMissing
-          ? 'Link is HTML / 404 / Expired'
-          : `Worker got HTTP ${upstream.status}${upstream.statusText ? ` (${upstream.statusText})` : ''} from ${finalHost}`,
+        error: HOST_UNAVAILABLE_MSG,
       });
     }
 
@@ -577,7 +960,7 @@ export default async function handler(req: Request): Promise<Response> {
         status: upstream.status,
         contentType,
         isHtml: true,
-        error: 'Link is HTML / 404 / Expired',
+        error: HOST_UNAVAILABLE_MSG,
       });
     }
 
@@ -612,7 +995,7 @@ export default async function handler(req: Request): Promise<Response> {
             ok: false,
             status: upstream.status,
             isHtml: true,
-            error: 'Link is HTML / 404 / Expired',
+            error: HOST_UNAVAILABLE_MSG,
           });
         }
       } else {
@@ -686,7 +1069,7 @@ export default async function handler(req: Request): Promise<Response> {
             ok: false,
             status: upstream.status,
             isHtml: true,
-            error: 'Link is HTML / 404 / Expired',
+            error: HOST_UNAVAILABLE_MSG,
           });
         }
         const actualEnd = Math.max(0, sliced.byteLength - 1);
@@ -712,7 +1095,7 @@ export default async function handler(req: Request): Promise<Response> {
         return jsonResponse(req, 502, {
           ok: false,
           status: upstream.status,
-          error: 'Link is HTML / 404 / Expired',
+          error: HOST_UNAVAILABLE_MSG,
         });
       }
       if (looksLikeHtmlOrErrorPayload(first.value)) {
@@ -726,7 +1109,7 @@ export default async function handler(req: Request): Promise<Response> {
           ok: false,
           status: upstream.status,
           isHtml: true,
-          error: 'Link is HTML / 404 / Expired',
+          error: HOST_UNAVAILABLE_MSG,
         });
       }
       streamBody = prependFirstChunkStream(first.value, reader);

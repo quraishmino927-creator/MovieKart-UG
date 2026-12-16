@@ -202,6 +202,125 @@ export function buildHttpsVideoProxyUrl(
   return buildVideoProxyUrl(rawUrl, options);
 }
 
+export type VideoHostKind =
+  | 'drive'
+  | 'r2'
+  | 'streamtape'
+  | 'filemoon'
+  | 'mixdrop'
+  | 'doodstream'
+  | 'voe'
+  | 'youtube'
+  | 'other';
+
+export interface VideoHostInfo {
+  kind: VideoHostKind;
+  label: 'Drive' | 'R2' | 'Streamtape' | 'Filemoon' | 'MixDrop' | 'Doodstream' | 'VOE' | 'YouTube' | 'Other';
+  isEmbedHost: boolean;
+  isDirectStream: boolean;
+}
+
+export function detectVideoHost(rawUrl: string): VideoHostInfo {
+  const trimmed = (rawUrl || '').trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed) {
+    return { kind: 'other', label: 'Other', isEmbedHost: false, isDirectStream: false };
+  }
+
+  let host = '';
+  let pathname = lower;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    host = parsed.hostname.toLowerCase();
+    pathname = parsed.pathname.toLowerCase();
+  } catch {
+    host = lower;
+  }
+
+  if (
+    host.includes('youtube.com') ||
+    host.includes('youtu.be') ||
+    host.includes('youtube-nocookie.com')
+  ) {
+    return { kind: 'youtube', label: 'YouTube', isEmbedHost: false, isDirectStream: false };
+  }
+
+  if (
+    host.includes('drive.google.com') ||
+    host.includes('drive.usercontent.google.com')
+  ) {
+    return { kind: 'drive', label: 'Drive', isEmbedHost: false, isDirectStream: false };
+  }
+
+  if (
+    host.includes('streamtape') ||
+    host.includes('strtape') ||
+    host.includes('tapewithadblock') ||
+    lower.includes('streamtape.com')
+  ) {
+    return { kind: 'streamtape', label: 'Streamtape', isEmbedHost: true, isDirectStream: false };
+  }
+
+  if (
+    host.includes('filemoon') ||
+    host.includes('moonplayer') ||
+    lower.includes('filemoon')
+  ) {
+    return { kind: 'filemoon', label: 'Filemoon', isEmbedHost: true, isDirectStream: false };
+  }
+
+  if (
+    host.includes('mixdrop') ||
+    host.includes('mixdroop') ||
+    host.includes('mdy48tn97') ||
+    lower.includes('mixdrop')
+  ) {
+    return { kind: 'mixdrop', label: 'MixDrop', isEmbedHost: true, isDirectStream: false };
+  }
+
+  if (
+    host.includes('doodstream') ||
+    host.includes('dood.') ||
+    host.includes('ds2play') ||
+    host.includes('d0o0d') ||
+    host.includes('do7go') ||
+    lower.includes('doodstream')
+  ) {
+    return { kind: 'doodstream', label: 'Doodstream', isEmbedHost: true, isDirectStream: false };
+  }
+
+  if (
+    host === 'voe.sx' ||
+    host.endsWith('.voe.sx') ||
+    /^voe\./i.test(host) ||
+    lower.includes('voe.sx') ||
+    lower.includes('/voe/')
+  ) {
+    return { kind: 'voe', label: 'VOE', isEmbedHost: true, isDirectStream: false };
+  }
+
+  if (
+    host.endsWith('.r2.dev') ||
+    host.includes('.r2.cloudflarestorage.com') ||
+    lower.includes('r2.dev')
+  ) {
+    return { kind: 'r2', label: 'R2', isEmbedHost: false, isDirectStream: true };
+  }
+
+  const looksDirectMedia =
+    pathname.includes('.mp4') ||
+    pathname.includes('.m3u8') ||
+    lower.includes('.mp4') ||
+    lower.includes('.m3u8');
+
+  return {
+    kind: 'other',
+    label: 'Other',
+    isEmbedHost: false,
+    isDirectStream: looksDirectMedia,
+  };
+}
+
 export function measureWebLocalStorageBytes(): number {
   if (typeof window === 'undefined' || !window.localStorage) return 0;
   try {

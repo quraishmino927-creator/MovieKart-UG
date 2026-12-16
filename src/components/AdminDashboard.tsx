@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { uploadFileToStorage } from '../lib/firebase';
+import { detectVideoHost } from '../lib/offlineDownloads';
 import {
   checkLocalVideoFileFastStart,
   checkRemoteMp4FastStart,
@@ -93,6 +94,33 @@ import { AdminInsightsView } from './AdminInsightsView';
 interface AdminDashboardProps {
   portalMode?: 'admin' | 'poster';
 }
+
+const HOST_BADGE_STYLES: Record<string, string> = {
+  drive: 'bg-sky-500/20 text-sky-300 border-sky-400/40',
+  r2: 'bg-orange-500/20 text-orange-300 border-orange-400/40',
+  streamtape: 'bg-purple-500/20 text-purple-300 border-purple-400/40',
+  filemoon: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40',
+  mixdrop: 'bg-pink-500/20 text-pink-300 border-pink-400/40',
+  doodstream: 'bg-yellow-500/20 text-yellow-300 border-yellow-400/40',
+  voe: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40',
+  youtube: 'bg-red-500/20 text-red-300 border-red-400/40',
+  other: 'bg-white/10 text-gray-200 border-white/20',
+};
+
+const VideoHostBadge: React.FC<{ url: string }> = ({ url }) => {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return null;
+  const info = detectVideoHost(trimmed);
+  const styleClass = HOST_BADGE_STYLES[info.kind] || HOST_BADGE_STYLES.other;
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${styleClass}`}
+      title={`Detected Host: ${info.label}`}
+    >
+      Host: {info.label}
+    </span>
+  );
+};
 
 const FastStartStatusBadge: React.FC<{
   result: Mp4FastStartResult | null;
@@ -412,9 +440,12 @@ const QualityLinksFields: React.FC<QualityLinksFieldsProps> = ({
               {/* Streaming File (MP4) */}
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-1">
-                  <label className="text-[10px] font-bold text-emerald-300">
-                    Streaming File (MP4)
-                  </label>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <label className="text-[10px] font-bold text-emerald-300">
+                      Streaming URL (Any Host)
+                    </label>
+                    <VideoHostBadge url={values[tier.streamField]} />
+                  </div>
                   <label className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#E50914]/25 hover:bg-[#E50914]/40 text-white cursor-pointer border border-[#E50914]/40">
                     {uploadingField === tier.streamField ? `${uploadPct}%` : 'Upload MP4'}
                     <input
@@ -2772,7 +2803,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                         />
                         <div>
-                          <p className="font-bold text-white line-clamp-1">{m.title}</p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-bold text-white line-clamp-1">{m.title}</p>
+                            <VideoHostBadge url={m.qualities?.['720p'] || m.link720p || m.videoUrl || m.qualities?.['480p'] || ''} />
+                          </div>
                           <p className="text-[11px] text-gray-400">
                             {m.year} · {m.duration} · {m.quality}
                           </p>
@@ -4045,10 +4079,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
                 {/* Video URL + Optional Upload */}
                 <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-gray-200 font-bold flex items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-gray-200 font-bold flex items-center gap-1.5 flex-wrap">
                       <UploadCloud className="w-4 h-4 text-[#E50914]" />
-                      <span>Video URL (Google Drive, MP4, or YouTube) *</span>
+                      <span>Video URL (Drive, R2, MP4/M3U8, Streamtape, Filemoon, or YouTube) *</span>
+                      <VideoHostBadge url={musicForm.videoUrl} />
                     </label>
                     {musicForm.videoUrl && !musicVideoUploading && (
                       <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
@@ -4087,7 +4122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                         if (musicFastStart?.url === '__local__') setMusicFastStart(null);
                         setMusicForm({ ...musicForm, videoUrl: e.target.value });
                       }}
-                      placeholder="https://drive.google.com/file/d/... or direct .mp4 link"
+                      placeholder="https://... (Drive, R2, MP4/M3U8, Streamtape, Filemoon, MixDrop)"
                       className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                     />
                     <FastStartStatusBadge
@@ -4278,19 +4313,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     tvFieldErrors.streams ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20' : 'border-white/10'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-gray-200 font-bold">Streaming MP4 Links (H.264 + AAC) *</span>
-                    <span className="text-[10px] text-emerald-300">Add at least one MP4</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-gray-200 font-bold">Video Links (Any HTTPS Host) *</span>
+                    <span className="text-[10px] text-emerald-300">Drive · R2 · MP4/M3U8 · Streamtape · Filemoon</span>
                   </div>
                   {[
-                    { label: '480p MP4', key: 'link480p' as const },
-                    { label: '720p MP4', key: 'link720p' as const },
-                    { label: '1080p MP4', key: 'link1080p' as const },
+                    { label: '480p Link', key: 'link480p' as const },
+                    { label: '720p Link', key: 'link720p' as const },
+                    { label: '1080p Link', key: 'link1080p' as const },
                   ].map((q) => {
                     const val = tvShowForm[q.key];
                     return (
                       <div key={q.key} className="space-y-1">
-                        <label className="block text-[11px] font-semibold text-gray-300">{q.label}</label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-[11px] font-semibold text-gray-300">{q.label}</label>
+                          <VideoHostBadge url={val} />
+                        </div>
                         <input
                           type="url"
                           value={val}
@@ -4298,7 +4336,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                             setTvFieldErrors((prev) => ({ ...prev, streams: false }));
                             setTvShowForm({ ...tvShowForm, [q.key]: e.target.value });
                           }}
-                          placeholder={`https://... ${q.label}`}
+                          placeholder={`https://... ${q.label} (Drive, R2, MP4, Streamtape, Filemoon)`}
                           className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                         />
                         {isMkvUrl(val) && (
@@ -4312,7 +4350,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   })}
                   {tvFieldErrors.streams && (
                     <p className="text-[11px] text-red-400 font-semibold">
-                      Provide at least one MP4 streaming link (480p, 720p, or 1080p).
+                      Provide at least one video URL (480p, 720p, or 1080p).
                     </p>
                   )}
 
@@ -4499,25 +4537,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-gray-200 font-bold">
-                    Streaming MP4 Links (H.264 + AAC ONLY) <span className="text-red-500">*</span>
+                    Streaming Video Links (Any HTTPS Host) <span className="text-red-500">*</span>
                   </span>
                   <span className="text-[10px] text-emerald-300 font-semibold">
-                    Direct MP4 URLs
+                    Drive · R2 · MP4/M3U8 · Streamtape · Filemoon · MixDrop
                   </span>
                 </div>
 
                 {[
-                  { label: '480p MP4', field: 'link480p' as const },
-                  { label: '720p MP4', field: 'link720p' as const },
-                  { label: '1080p MP4', field: 'link1080p' as const },
+                  { label: '480p Link', field: 'link480p' as const },
+                  { label: '720p Link', field: 'link720p' as const },
+                  { label: '1080p Link', field: 'link1080p' as const },
                 ].map((tier) => {
                   const val = movieForm[tier.field];
                   return (
                     <div key={tier.field} className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <label className="text-[11px] font-semibold text-gray-300">
-                          {tier.label}
-                        </label>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <label className="text-[11px] font-semibold text-gray-300">
+                            {tier.label}
+                          </label>
+                          <VideoHostBadge url={val} />
+                        </div>
                         <label className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#E50914]/25 hover:bg-[#E50914]/40 text-white cursor-pointer border border-[#E50914]/40">
                           {videoUploading && tier.field === 'link720p'
                             ? `${videoUploadProgress}%`
@@ -4561,7 +4602,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           setMovieFieldErrors((prev) => ({ ...prev, streams: false }));
                           setMovieForm({ ...movieForm, [tier.field]: e.target.value });
                         }}
-                        placeholder={`https://... ${tier.label} link`}
+                        placeholder={`https://... ${tier.label} (Drive, R2, MP4, Streamtape, Filemoon)`}
                         className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                       />
                       {isMkvUrl(val) && (
@@ -4576,7 +4617,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
                 {movieFieldErrors.streams && (
                   <p className="text-[11px] text-red-400 font-semibold">
-                    Enter at least one MP4 streaming link (480p MP4, 720p MP4, or 1080p MP4).
+                    Enter at least one video URL (480p, 720p, or 1080p).
                   </p>
                 )}
 
@@ -5034,9 +5075,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     : 'border-white/10'
                 }`}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="block text-gray-200 font-bold">
-                    Streaming MP4 Links (H.264 + AAC ONLY) <span className="text-red-500">*</span>
+                    Streaming Video Links (Any HTTPS Host) <span className="text-red-500">*</span>
                   </label>
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E50914]/20 hover:bg-[#E50914]/30 text-white cursor-pointer text-[10px] font-bold">
                     <UploadCloud className="w-3.5 h-3.5 text-[#E50914]" />
@@ -5059,7 +5100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           );
                           setTvFieldErrors((prev) => ({ ...prev, streams: false }));
                           setTvShowForm((prev) => ({ ...prev, link720p: url }));
-                          showToast('Episode 720p MP4 uploaded!');
+                          showToast('Episode 720p uploaded!');
                         } catch (err) {
                           const realErr = formatRealError(err);
                           setTvSaveError(realErr);
@@ -5075,16 +5116,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </div>
 
                 {[
-                  { label: '480p MP4', field: 'link480p' as const },
-                  { label: '720p MP4', field: 'link720p' as const },
-                  { label: '1080p MP4', field: 'link1080p' as const },
+                  { label: '480p Link', field: 'link480p' as const },
+                  { label: '720p Link', field: 'link720p' as const },
+                  { label: '1080p Link', field: 'link1080p' as const },
                 ].map((tier) => {
                   const val = tvShowForm[tier.field];
                   return (
                     <div key={tier.field} className="space-y-1">
-                      <label className="block text-[11px] font-semibold text-gray-300">
-                        {tier.label}
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-[11px] font-semibold text-gray-300">
+                          {tier.label}
+                        </label>
+                        <VideoHostBadge url={val} />
+                      </div>
                       <input
                         type="url"
                         value={val}
@@ -5092,7 +5136,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           setTvFieldErrors((prev) => ({ ...prev, streams: false }));
                           setTvShowForm({ ...tvShowForm, [tier.field]: e.target.value });
                         }}
-                        placeholder={`https://... ${tier.label}`}
+                        placeholder={`https://... ${tier.label} (Drive, R2, MP4, Streamtape, Filemoon)`}
                         className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] font-mono text-[11px]"
                       />
                       {isMkvUrl(val) && (
@@ -5107,7 +5151,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
                 {tvFieldErrors.streams && (
                   <p className="text-[11px] text-red-400 font-semibold">
-                    Enter at least one MP4 streaming link (480p MP4, 720p MP4, or 1080p MP4).
+                    Enter at least one video URL (480p, 720p, or 1080p).
                   </p>
                 )}
 
@@ -5682,9 +5726,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               </div>
 
               <div>
-                <label className="block text-gray-300 font-semibold mb-1">
-                  Video URL (Direct MP4 / Google Drive / YouTube)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-gray-300 font-semibold">
+                    Video URL (Drive, R2, MP4/M3U8, Streamtape, Filemoon, or YouTube)
+                  </label>
+                  <VideoHostBadge url={premiereForm.videoUrl} />
+                </div>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="url"
@@ -5693,7 +5740,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       if (premiereFastStart?.url === '__local__') setPremiereFastStart(null);
                       setPremiereForm({ ...premiereForm, videoUrl: e.target.value });
                     }}
-                    placeholder="https://... direct video, Google Drive, or YouTube link"
+                    placeholder="https://... (Drive, R2, MP4, Streamtape, Filemoon, YouTube)"
                     className="flex-1 bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#25D366]"
                   />
                   <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold cursor-pointer shrink-0">
