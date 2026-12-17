@@ -102,7 +102,7 @@ export const VideoPlayerModal: React.FC = () => {
     [url480p, url720p, url1080p]
   );
 
-  // Pick URL for chosen quality; Drive Preview Embed plays BOTH MP4 and MKV inside iframe
+  // Pick URL for chosen quality; Google Drive Preview Embed plays BOTH MP4 and MKV on phone Chrome
   const resolveQualityUrl = useCallback(
     (q: ActiveQuality): string => {
       const ordered =
@@ -123,21 +123,13 @@ export const VideoPlayerModal: React.FC = () => {
     setActiveVJTrack(selectedVJTrack);
   }, [selectedVJTrack]);
 
-  // Reset player state when opening a new item
+  // Reset player state when opening a new item — 720p selected red by default
   useEffect(() => {
     if (!item) return;
-    const defaultQuality: ActiveQuality =
-      url720p || primaryVideoUrl
-        ? '720p'
-        : url480p
-          ? '480p'
-          : url1080p
-            ? '1080p'
-            : '720p';
-    setActiveQuality(defaultQuality);
+    setActiveQuality('720p');
     setUsingBackupLink(false);
     setReloadNonce(0);
-  }, [item?.id, url480p, url720p, url1080p, primaryVideoUrl]);
+  }, [item?.id]);
 
   // Lock body scroll while player is open
   useEffect(() => {
@@ -152,7 +144,16 @@ export const VideoPlayerModal: React.FC = () => {
   // Track browser fullscreen state
   useEffect(() => {
     const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const fsActive = Boolean(document.fullscreenElement);
+      setIsFullscreen(fsActive);
+      if (!fsActive) {
+        try {
+          const orientation = screen.orientation as ScreenOrientation & { unlock?: () => void };
+          orientation?.unlock?.();
+        } catch {
+          // ignore
+        }
+      }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
     return () => document.removeEventListener('fullscreenchange', handleFsChange);
@@ -198,7 +199,8 @@ export const VideoPlayerModal: React.FC = () => {
 
   const trimmedActiveUrl = (activeRawUrl || '').trim();
   const hostInfo = detectVideoHost(trimmedActiveUrl);
-  const isYouTube = !item?.offlineOnly && (hostInfo.kind === 'youtube' || isYouTubeUrl(trimmedActiveUrl));
+  const isYouTube =
+    !item?.offlineOnly && (hostInfo.kind === 'youtube' || isYouTubeUrl(trimmedActiveUrl));
 
   useEffect(() => {
     if (!isYouTube || !trimmedActiveUrl) {
@@ -221,7 +223,7 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(trimmedActiveUrl) : '';
 
-  // Old working iframe player: Google Drive Preview Embed (/preview) for ALL movies (MP4 & MKV)
+  // Old Phone Player: Google Drive Preview Embed (/preview) in iframe for ALL movies (both MP4 and MKV)
   const iframeSrc = (() => {
     if (item?.offlineOnly) return localOfflineUrl;
     if (!trimmedActiveUrl) return '';
@@ -384,10 +386,20 @@ export const VideoPlayerModal: React.FC = () => {
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
-      } else if (typeof el.requestFullscreen === 'function') {
-        await el.requestFullscreen();
-      } else if (typeof el.webkitRequestFullscreen === 'function') {
-        await el.webkitRequestFullscreen();
+      } else {
+        if (typeof el.requestFullscreen === 'function') {
+          await el.requestFullscreen();
+        } else if (typeof el.webkitRequestFullscreen === 'function') {
+          await el.webkitRequestFullscreen();
+        }
+        try {
+          const orientation = screen.orientation as ScreenOrientation & {
+            lock?: (o: 'landscape' | 'portrait') => Promise<void>;
+          };
+          await orientation?.lock?.('landscape');
+        } catch {
+          // orientation lock optional
+        }
       }
     } catch {
       // Ignore fullscreen denial
@@ -397,13 +409,12 @@ export const VideoPlayerModal: React.FC = () => {
   const handleQualityChange = (q: ActiveQuality) => {
     setUsingBackupLink(false);
     setActiveQuality(q);
-    showToast(
-      hasSeparateQualityUrl(q) ? `Switched to ${q}` : `Quality set to ${q}`
-    );
+    showToast(hasSeparateQualityUrl(q) ? `Switched to ${q}` : `Quality: ${q}`);
   };
 
   const handleReloadEmbed = () => {
     setReloadNonce((n) => n + 1);
+    showToast('Reloading player...');
   };
 
   const handleShareMusicVideo = async () => {
@@ -451,31 +462,34 @@ export const VideoPlayerModal: React.FC = () => {
   const requiresSubscription =
     !hasActiveSubscription && !item.isTrailer && !item.isPremiere && !item.offlineOnly;
 
+  const displayVJName =
+    activeVJTrack?.name || parentMovie?.vjName || currentShow?.vjTracks?.[0]?.name || '';
+  const displayDescription =
+    item.description ||
+    parentMovie?.description ||
+    parentMovie?.synopsis ||
+    currentShow?.description ||
+    currentShow?.synopsis ||
+    '';
+
   return (
     <div className="fixed inset-0 w-screen h-[100dvh] z-[100] bg-[#070709] flex flex-col overflow-y-auto">
-      {/* Top Bar */}
-      <div className="w-full bg-black/95 border-b border-white/10 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shrink-0 sticky top-0 z-30">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={handleExitPlayer}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-[#E50914] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
-          </button>
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-extrabold text-white truncate font-['Outfit']">
-              {item.title}
-            </h2>
-            {item.subTitle && (
-              <p className="text-[11px] text-red-400 font-semibold truncate">{item.subTitle}</p>
-            )}
-          </div>
-        </div>
+      {/* 1. Top bar on player: [← Back] [Movie Title short] [480p] [720p] [1080p] [Fullscreen icon] */}
+      <div className="w-full bg-black border-b border-white/10 px-2 sm:px-4 py-2 flex items-center justify-between gap-1.5 shrink-0 sticky top-0 z-30">
+        <button
+          type="button"
+          onClick={handleExitPlayer}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-[#E50914] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back</span>
+        </button>
 
-        {/* Top Bar Controls: Quality Switcher + Fullscreen */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <h2 className="min-w-0 flex-1 text-xs sm:text-sm font-extrabold text-white truncate font-['Outfit'] px-1">
+          {item.title}
+        </h2>
+
+        <div className="flex items-center gap-1 shrink-0">
           {!isYouTube && !item.offlineOnly && (
             <div className="flex items-center gap-1">
               {QUALITIES.map((q) => {
@@ -491,9 +505,9 @@ export const VideoPlayerModal: React.FC = () => {
                         ? `Stream ${q}`
                         : `Use default stream (${q} not set separately)`
                     }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                    className={`px-2 py-1 rounded-md text-[11px] font-extrabold transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#E50914] text-white shadow'
+                        ? 'bg-[#E50914] text-white shadow-sm shadow-red-600/40'
                         : configured
                           ? 'bg-white/10 text-gray-200 hover:bg-white/20'
                           : 'bg-white/5 text-gray-400 hover:bg-white/15'
@@ -510,29 +524,27 @@ export const VideoPlayerModal: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleToggleFullscreen()}
+              aria-label={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
               title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer shrink-0"
             >
               {isFullscreen ? (
-                <Minimize2 className="w-3.5 h-3.5" />
+                <Minimize2 className="w-4 h-4" />
               ) : (
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-4 h-4" />
               )}
-              <span className="hidden sm:inline">
-                {isFullscreen ? 'Exit Full' : 'Full Screen'}
-              </span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Main Video Stage (Google Drive Preview Embed Iframe Player — NEVER direct <video>) */}
+      {/* 2. Video area: Google Drive Preview Embed (/preview) in iframe for MKV + MP4 — Phone Chrome optimized */}
       <div
         ref={playerStageRef}
-        className="relative w-full bg-black flex items-center justify-center shrink-0 px-0 sm:px-4 py-0 sm:py-3"
+        className="relative w-full bg-black flex items-center justify-center shrink-0"
       >
         {requiresSubscription ? (
-          <div className="w-full max-w-md rounded-3xl bg-[#111116] border border-white/10 shadow-2xl p-5 sm:p-6 my-6 mx-4">
+          <div className="w-full max-w-md rounded-3xl bg-[#111116] border border-white/10 shadow-2xl p-5 sm:p-6 my-5 mx-3">
             <VoucherUnlockPanel
               compact
               title="Enter Voucher Code to Watch"
@@ -540,7 +552,7 @@ export const VideoPlayerModal: React.FC = () => {
             />
           </div>
         ) : checkingOfflineBlob ? (
-          <div className="w-full max-w-6xl aspect-video flex items-center justify-center text-center text-white p-6">
+          <div className="w-full max-w-5xl aspect-video flex items-center justify-center text-center text-white p-6">
             <p className="text-sm font-bold">Loading offline video...</p>
           </div>
         ) : missingOfflineBlob ? (
@@ -573,7 +585,7 @@ export const VideoPlayerModal: React.FC = () => {
                 download
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>Download</span>
@@ -585,7 +597,7 @@ export const VideoPlayerModal: React.FC = () => {
             className={`w-full ${
               isFullscreen
                 ? 'h-full w-full'
-                : 'max-w-6xl aspect-video min-h-[240px] sm:min-h-[420px] max-h-[75vh] sm:rounded-2xl sm:border sm:border-white/10'
+                : 'max-w-5xl mx-auto aspect-video min-h-[225px] sm:min-h-[420px] max-h-[72vh]'
             } bg-black overflow-hidden relative`}
           >
             <iframe
@@ -594,44 +606,59 @@ export const VideoPlayerModal: React.FC = () => {
               title={item.title}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
-              referrerPolicy="no-referrer"
               className="w-full h-full border-0 bg-black"
             />
           </div>
         )}
       </div>
 
-      {/* Player Action Buttons: [Open Original Link] [Download] [Reload] + Quality & Options */}
+      {/* 3. Buttons under player - 2 rows:
+           Row 1: [↗ Open Original Link] [⬇ Download - red]
+           Row 2: [⬇ Save Offline] [↻ Reload] */}
       {!requiresSubscription && (
-        <div className="w-full bg-[#0c0c12] border-y border-white/10 px-3 sm:px-6 py-2.5">
-          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {safeOriginalExternalUrl && (
+        <div className="w-full bg-[#0c0c12] border-y border-white/10 px-3 sm:px-5 py-3">
+          <div className="max-w-5xl mx-auto space-y-2">
+            {/* Row 1 */}
+            <div className="grid grid-cols-2 gap-2">
+              {safeOriginalExternalUrl ? (
                 <a
                   href={safeOriginalExternalUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Original Link</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Open Original Link</span>
                 </a>
+              ) : (
+                <span className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 text-gray-500 text-xs font-bold border border-white/10">
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Open Original Link</span>
+                </span>
               )}
 
-              {safeDownloadUrl && (
+              {safeDownloadUrl ? (
                 <a
                   href={safeDownloadUrl}
                   download
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-md shadow-red-600/25 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-md shadow-red-600/25 transition-colors cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Download</span>
                 </a>
+              ) : (
+                <span className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#E50914]/40 text-white/60 text-xs font-extrabold">
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Download</span>
+                </span>
               )}
+            </div>
 
-              {!isDownloaded && !isYouTube && !item.isTrailer && !item.isPremiere && (
+            {/* Row 2 */}
+            <div className="grid grid-cols-2 gap-2">
+              {!isDownloaded && !isYouTube && !item.isTrailer && !item.isPremiere ? (
                 <button
                   type="button"
                   onClick={() =>
@@ -644,59 +671,65 @@ export const VideoPlayerModal: React.FC = () => {
                       fileSizeMb: item.fileSizeMb
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Save Offline</span>
                 </button>
+              ) : (
+                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-emerald-600/20 text-emerald-300 text-xs font-bold border border-emerald-500/30">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isDownloaded ? 'Saved Offline' : 'Offline Ready'}</span>
+                </div>
               )}
 
-              {iframeSrc && (
-                <button
-                  type="button"
-                  onClick={handleReloadEmbed}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-200 text-xs font-bold border border-white/10 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Reload</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleReloadEmbed}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-gray-100 text-xs font-bold border border-white/15 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>Reload</span>
+              </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {hasBackupLink && (
-                <button
-                  type="button"
-                  onClick={() => setUsingBackupLink((prev) => !prev)}
-                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
-                >
-                  {usingBackupLink ? 'Use Main Link' : 'Try Backup'}
-                </button>
-              )}
+            {/* Optional Backup / VJ Switcher when available */}
+            {(hasBackupLink || (item.vjTracks && item.vjTracks.length > 1)) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {hasBackupLink && (
+                  <button
+                    type="button"
+                    onClick={() => setUsingBackupLink((prev) => !prev)}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {usingBackupLink ? 'Use Main Link' : 'Try Backup'}
+                  </button>
+                )}
 
-              {item.vjTracks && item.vjTracks.length > 1 && (
-                <select
-                  value={activeVJTrack?.id || ''}
-                  onChange={(e) => {
-                    const tr = item.vjTracks?.find((t) => t.id === e.target.value) || null;
-                    setActiveVJTrack(tr);
-                  }}
-                  className="bg-[#14141d] text-xs font-semibold text-red-400 border border-white/15 rounded-lg px-2.5 py-1.5 focus:outline-none"
-                >
-                  {item.vjTracks.map((tr) => (
-                    <option key={tr.id} value={tr.id}>
-                      {tr.name} ({tr.language})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+                {item.vjTracks && item.vjTracks.length > 1 && (
+                  <select
+                    value={activeVJTrack?.id || ''}
+                    onChange={(e) => {
+                      const tr = item.vjTracks?.find((t) => t.id === e.target.value) || null;
+                      setActiveVJTrack(tr);
+                    }}
+                    className="bg-[#14141d] text-xs font-semibold text-red-400 border border-white/15 rounded-lg px-2.5 py-1.5 focus:outline-none"
+                  >
+                    {item.vjTracks.map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        {tr.name} ({tr.language})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Below-Video Details & Navigation (Stay inside MovieKart) */}
-      <div className="w-full bg-[#070709] px-4 py-4 space-y-5 max-w-6xl mx-auto pb-10">
+      {/* 4. Below buttons: Poster left, Title + (Year • 720p • VJ Name) + Description 3-4 lines right */}
+      <div className="w-full bg-[#070709] px-3 sm:px-5 py-4 space-y-5 max-w-5xl mx-auto pb-10">
         {isMusicVideo ? (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -717,11 +750,11 @@ export const VideoPlayerModal: React.FC = () => {
                     <Eye className="w-3.5 h-3.5 text-[#E50914]" />
                     <span>{currentMusicViewsCount.toLocaleString()} views</span>
                   </span>
-                  <span>·</span>
+                  <span>•</span>
                   <span>{currentMusicVideo?.category || item.musicCategory || 'Music'}</span>
                   {(currentMusicVideo?.duration || item.duration) && (
                     <>
-                      <span>·</span>
+                      <span>•</span>
                       <span className="inline-flex items-center gap-1">
                         <Clock className="w-3 h-3" />
                         {currentMusicVideo?.duration || item.duration}
@@ -804,24 +837,24 @@ export const VideoPlayerModal: React.FC = () => {
                   src={item.posterUrl}
                   alt={item.title}
                   referrerPolicy="no-referrer"
-                  className="w-20 sm:w-28 aspect-[2/3] rounded-xl object-cover bg-[#14141d] border border-white/10 shadow-lg shrink-0"
+                  className="w-24 sm:w-28 aspect-[2/3] rounded-xl object-cover bg-[#14141d] border border-white/10 shadow-lg shrink-0"
                 />
               )}
               <div className="min-w-0 flex-1 space-y-1.5">
-                <h1 className="text-lg sm:text-2xl font-black text-white font-['Outfit'] leading-tight">
+                <h1 className="text-base sm:text-2xl font-black text-white font-['Outfit'] leading-tight">
                   {item.title}
                 </h1>
                 {item.subTitle && (
                   <p className="text-xs sm:text-sm font-semibold text-red-400">{item.subTitle}</p>
                 )}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-gray-300 font-medium">
                   {item.year && <span>{item.year}</span>}
-                  <span>·</span>
-                  <span className="text-white font-semibold">{activeQuality}</span>
-                  {activeVJTrack && (
+                  {item.year && <span className="text-gray-500">•</span>}
+                  <span className="text-white font-bold">{activeQuality}</span>
+                  {displayVJName && (
                     <>
-                      <span>·</span>
-                      <span className="text-red-400 font-semibold">{activeVJTrack.name}</span>
+                      <span className="text-gray-500">•</span>
+                      <span className="text-red-400 font-bold">{displayVJName}</span>
                     </>
                   )}
                   {isPlayingLocalOffline && (
@@ -831,17 +864,9 @@ export const VideoPlayerModal: React.FC = () => {
                     </span>
                   )}
                 </div>
-                {(item.description ||
-                  parentMovie?.description ||
-                  parentMovie?.synopsis ||
-                  currentShow?.description ||
-                  currentShow?.synopsis) && (
-                  <p className="text-xs sm:text-sm text-gray-400 leading-relaxed pt-1">
-                    {item.description ||
-                      parentMovie?.description ||
-                      parentMovie?.synopsis ||
-                      currentShow?.description ||
-                      currentShow?.synopsis}
+                {displayDescription && (
+                  <p className="text-xs sm:text-sm text-gray-400 leading-relaxed line-clamp-4 pt-0.5">
+                    {displayDescription}
                   </p>
                 )}
               </div>
@@ -856,7 +881,7 @@ export const VideoPlayerModal: React.FC = () => {
                     <span>Next Episode</span>
                   </h2>
                   <span className="text-[11px] font-semibold text-gray-400">
-                    Season {nextEpisodeInfo.seasonNumber} · Episode{' '}
+                    Season {nextEpisodeInfo.seasonNumber} • Episode{' '}
                     {nextEpisodeInfo.episode.episodeNumber}
                   </span>
                 </div>
@@ -919,7 +944,7 @@ export const VideoPlayerModal: React.FC = () => {
                       <div className="p-2">
                         <p className="text-xs font-bold text-white truncate">{rel.title}</p>
                         <p className="text-[10px] text-gray-400 truncate mt-0.5">
-                          {rel.genre} · {rel.year}
+                          {rel.genre} • {rel.year}
                         </p>
                       </div>
                     </button>

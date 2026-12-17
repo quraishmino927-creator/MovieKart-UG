@@ -132,7 +132,11 @@ export function extractGoogleDriveFileId(rawUrl: string): string | null {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return null;
   const lower = trimmed.toLowerCase();
-  if (!lower.includes('drive.google.com') && !lower.includes('drive.usercontent.google.com')) {
+  if (
+    !lower.includes('drive.google.com') &&
+    !lower.includes('drive.usercontent.google.com') &&
+    !lower.includes('docs.google.com/file')
+  ) {
     return null;
   }
 
