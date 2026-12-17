@@ -54,6 +54,9 @@ import {
   LogOut,
   Music,
   Clapperboard,
+  Ticket,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   Movie,
@@ -67,7 +70,9 @@ import {
   MusicCategory,
   MUSIC_VIDEO_CATEGORIES,
   Premiere,
-  PremiereStatusMode
+  PremiereStatusMode,
+  VoucherPlanId,
+  VOUCHER_PLANS
 } from '../types';
 
 function formatRealError(err: unknown): string {
@@ -83,7 +88,7 @@ function formatRealError(err: unknown): string {
   return String(err || 'Unknown Firestore error');
 }
 import { toYouTubeEmbedUrl } from '../lib/liveChannels';
-import { getUserTrialInfo } from '../lib/trial';
+import { getUserTrialInfo, formatOrdinalDate } from '../lib/trial';
 import {
   resolvePremiereStatus,
   formatPremiereDateTime,
@@ -541,6 +546,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     adminRole,
     staffEmail,
     teamMembers,
+    vouchers,
+    generateVouchers,
     inviteTeamMember,
     removeTeamMember,
     isOwnedByCurrentStaff,
@@ -555,11 +562,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const isPosterPortal = portalMode === 'poster';
   const isPoster = isPosterPortal || adminRole === 'Poster';
   const [activeAdminTab, setActiveAdminTab] = useState<
-    'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres' | 'users' | 'subscriptions' | 'analytics' | 'team'
+    'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres' | 'users' | 'subscriptions' | 'vouchers' | 'analytics' | 'team'
   >('movies');
   const [posterContentSection, setPosterContentSection] = useState<
     'movies' | 'tvshows' | 'livetv' | 'music'
   >('movies');
+
+  // Voucher Codes tab state (Admin-only)
+  const [voucherPlanId, setVoucherPlanId] = useState<VoucherPlanId>('3d');
+  const [voucherCount, setVoucherCount] = useState<number>(10);
+  const [generatingVouchers, setGeneratingVouchers] = useState<boolean>(false);
+  const [voucherFilter, setVoucherFilter] = useState<'all' | 'unused' | 'used'>('all');
+  const [copiedVoucherCode, setCopiedVoucherCode] = useState<string | null>(null);
 
   // Users search state
   const [userSearchQuery, setUserSearchQuery] = useState('');
@@ -2739,6 +2753,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             </button>
 
             <button
+              onClick={() => setActiveAdminTab('vouchers')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0 ${
+                activeAdminTab === 'vouchers'
+                  ? 'bg-[#E50914] text-white shadow-md'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Ticket className="w-4 h-4" />
+              <span className="tabular-nums">
+                Voucher Codes ({vouchers.filter((v) => v.status === 'unused').length})
+              </span>
+            </button>
+
+            <button
               onClick={() => setActiveAdminTab('analytics')}
               className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0 ${
                 activeAdminTab === 'analytics'
@@ -3773,7 +3801,258 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         </div>
       )}
 
-      {/* TAB 6: INSIGHTS (Admin-only) */}
+      {/* TAB 6: VOUCHER CODES GENERATOR & REGISTRY (Admin-only) */}
+      {activeAdminTab === 'vouchers' && (() => {
+        const unusedVouchers = vouchers.filter((v) => v.status === 'unused');
+        const usedVouchers = vouchers.filter((v) => v.status === 'used');
+        const filteredVouchers =
+          voucherFilter === 'unused'
+            ? unusedVouchers
+            : voucherFilter === 'used'
+              ? usedVouchers
+              : vouchers;
+
+        const handleCopySingleVoucher = async (code: string) => {
+          try {
+            await navigator.clipboard.writeText(code);
+            setCopiedVoucherCode(code);
+            showToast(`Copied ${code}`);
+            setTimeout(() => {
+              setCopiedVoucherCode((prev) => (prev === code ? null : prev));
+            }, 2000);
+          } catch {
+            showToast(`Code: ${code}`);
+          }
+        };
+
+        const handleCopyAllUnused = async () => {
+          if (unusedVouchers.length === 0) {
+            showToast('No unused voucher codes to copy.');
+            return;
+          }
+          const text = unusedVouchers
+            .map((v) => `${v.code} (${v.planLabel} - ${v.priceUgx.toLocaleString()} UGX)`)
+            .join('\n');
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast(`Copied ${unusedVouchers.length} unused voucher codes!`);
+          } catch {
+            showToast('Unable to access clipboard — copy codes from the table.');
+          }
+        };
+
+        const handleGenerateClick = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setGeneratingVouchers(true);
+          try {
+            await generateVouchers(voucherPlanId, voucherCount);
+          } finally {
+            setGeneratingVouchers(false);
+          }
+        };
+
+        return (
+          <div className="space-y-6">
+            {/* Generator Box */}
+            <form
+              onSubmit={handleGenerateClick}
+              className="p-5 sm:p-6 rounded-2xl bg-[#121217] border border-white/10 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="p-2 rounded-xl bg-[#E50914]/15 text-[#E50914] border border-[#E50914]/30">
+                    <Ticket className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h3 className="text-base font-extrabold text-white font-['Outfit']">
+                      Voucher Codes Generator
+                    </h3>
+                    <p className="text-xs text-gray-400">
+                      Generate unique prepaid codes for Mobile Money / WhatsApp customers.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCopyAllUnused}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs shadow-md transition-all cursor-pointer shrink-0"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>Copy All Unused Codes ({unusedVouchers.length})</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-bold text-gray-300 mb-1.5">
+                    Choose Plan
+                  </label>
+                  <select
+                    value={voucherPlanId}
+                    onChange={(e) => setVoucherPlanId(e.target.value as VoucherPlanId)}
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] text-xs sm:text-sm font-semibold"
+                  >
+                    {VOUCHER_PLANS.map((plan) => (
+                      <option key={plan.id} value={plan.id}>
+                        {plan.label} - {plan.priceUgx.toLocaleString()} UGX
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-300 mb-1.5">
+                    How many?
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={voucherCount}
+                    onChange={(e) => setVoucherCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                    className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] text-xs sm:text-sm font-mono font-bold"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={generatingVouchers}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm shadow-md shadow-red-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  {generatingVouchers ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                  <span>Generate Codes</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Filter Strip & Counts */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {(['all', 'unused', 'used'] as const).map((tab) => {
+                  const label =
+                    tab === 'all'
+                      ? `All (${vouchers.length})`
+                      : tab === 'unused'
+                        ? `Unused (${unusedVouchers.length})`
+                        : `Used (${usedVouchers.length})`;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setVoucherFilter(tab)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
+                        voucherFilter === tab
+                          ? 'bg-[#E50914] text-white border-[#E50914]'
+                          : 'bg-[#121217] text-gray-300 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span className="text-xs text-gray-400">
+                Formats: <code className="text-gray-200 font-mono">KART-3D-XXXX</code> ·{' '}
+                <code className="text-gray-200 font-mono">KART-14D-XXXX</code> ·{' '}
+                <code className="text-gray-200 font-mono">KART-30D-XXXX</code>
+              </span>
+            </div>
+
+            {/* Voucher List Table */}
+            {filteredVouchers.length === 0 ? (
+              <div className="p-10 rounded-2xl bg-[#121217] border border-white/5 text-center space-y-2">
+                <Ticket className="w-8 h-8 mx-auto text-gray-500" />
+                <p className="text-sm font-bold text-white">No voucher codes found</p>
+                <p className="text-xs text-gray-400">
+                  Choose a plan above and click &ldquo;Generate Codes&rdquo; to create vouchers.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl bg-[#121217] border border-white/5">
+                <table className="w-full text-left text-xs sm:text-sm text-gray-300">
+                  <thead className="bg-[#181822] text-[11px] uppercase font-bold text-gray-400 border-b border-white/5">
+                    <tr>
+                      <th className="py-3 px-4">Code</th>
+                      <th className="py-3 px-4">Plan</th>
+                      <th className="py-3 px-4">Price</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Used By</th>
+                      <th className="py-3 px-4">Expires</th>
+                      <th className="py-3 px-4 text-right">Copy</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {filteredVouchers.map((v) => {
+                      const isCopied = copiedVoucherCode === v.code;
+                      return (
+                        <tr key={v.code} className="hover:bg-white/5 transition-colors">
+                          <td className="py-3 px-4 font-mono font-bold text-white whitespace-nowrap select-all">
+                            {v.code}
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-gray-200 whitespace-nowrap">
+                            {v.planLabel}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-gray-300 whitespace-nowrap tabular-nums">
+                            {v.priceUgx.toLocaleString()} UGX
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                v.status === 'unused'
+                                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-white/10 text-gray-400 border-white/15'
+                              }`}
+                            >
+                              {v.status === 'unused' ? 'Unused' : 'Used'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-gray-300 max-w-[160px] truncate">
+                            {v.usedBy || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-gray-300 whitespace-nowrap tabular-nums">
+                            {v.expiresAt ? formatOrdinalDate(v.expiresAt) : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleCopySingleVoucher(v.code)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                                isCopied
+                                  ? 'bg-[#25D366]/20 text-[#25D366] border-[#25D366]/40'
+                                  : 'bg-white/5 hover:bg-white/15 text-gray-200 border-white/10'
+                              }`}
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* TAB 7: INSIGHTS (Admin-only) */}
       {activeAdminTab === 'analytics' && (
         <AdminInsightsView
           users={users}

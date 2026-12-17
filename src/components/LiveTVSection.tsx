@@ -10,6 +10,7 @@ import {
   ResolvedYouTubeStream,
 } from '../lib/liveChannels';
 import { Radio, Play, Eye, X, ExternalLink, Tv, Loader2, Film } from 'lucide-react';
+import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 
 const ChannelLogo: React.FC<{ channel: LiveTVChannel; className?: string }> = ({
   channel,
@@ -46,7 +47,8 @@ export const LiveTVSection: React.FC = () => {
     liveChannels,
     activeLiveChannel,
     openLiveChannel,
-    closeLiveChannel
+    closeLiveChannel,
+    hasActiveSubscription
   } = useMovieContext();
 
   const [resolvedStreams, setResolvedStreams] = useState<Record<string, ResolvedYouTubeStream>>({});
@@ -353,7 +355,16 @@ export const LiveTVSection: React.FC = () => {
           </div>
 
           {/* Main Black Video Area */}
-          <div className="flex-1 bg-black flex items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="flex-1 bg-black flex items-center justify-center p-4 overflow-y-auto">
+            {!hasActiveSubscription ? (
+              <div className="w-full max-w-md rounded-3xl bg-[#111116] border border-white/10 shadow-2xl p-5 sm:p-6">
+                <VoucherUnlockPanel
+                  compact
+                  title="Enter Voucher Code for Live TV"
+                  onClose={closeLiveChannel}
+                />
+              </div>
+            ) : (
             <div className="w-full max-w-6xl aspect-video max-h-full bg-black rounded-none sm:rounded-2xl overflow-hidden border-0 sm:border sm:border-white/10 flex items-center justify-center">
               {isLoadingActiveStream ? (
                 <div className="flex flex-col items-center justify-center gap-3 text-center p-6">
@@ -388,6 +399,7 @@ export const LiveTVSection: React.FC = () => {
                 />
               )}
             </div>
+            )}
           </div>
 
           {/* Quick Channel Switcher Rail */}

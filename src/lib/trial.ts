@@ -154,13 +154,16 @@ export function getUserTrialInfo(user: UserAccount, nowMs: number = Date.now()):
       ? user.trialEndDate
       : startMs + TRIAL_DURATION_DAYS * MS_PER_DAY;
 
-  const isPaid = user.isPaid === true || user.trialStatus === 'Paid';
   const paidUntilDate =
     typeof user.paidUntil === 'number' && user.paidUntil > 0
       ? user.paidUntil
       : typeof user.paidAt === 'number' && user.paidAt > 0
         ? user.paidAt + PAID_CYCLE_DAYS * MS_PER_DAY
         : endMs;
+  const isPaidActive =
+    (user.isPaid === true || user.trialStatus === 'Paid') &&
+    (typeof user.paidUntil === 'number' && user.paidUntil > 0 ? user.paidUntil > nowMs : true);
+  const isPaid = isPaidActive;
 
   const remainingMs = Math.max(0, endMs - nowMs);
   const rawDaysLeft = remainingMs <= 0 ? 0 : Math.ceil(remainingMs / MS_PER_DAY);

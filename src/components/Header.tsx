@@ -20,6 +20,7 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
     watchlist,
     downloads,
     currentUser,
+    hasActiveSubscription,
     showToast
   } = useMovieContext();
 
@@ -29,6 +30,7 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
   const isMusicActive = activeTab === 'music';
   const isPremieresActive = activeTab === 'premieres';
   const showLockedSubscribe =
+    !hasActiveSubscription &&
     activeTab !== 'admin' &&
     activeTab !== 'poster' &&
     activeTab !== 'premieres' &&
@@ -123,7 +125,7 @@ export const Header: React.FC<HeaderProps> = ({ onLockedSubscribeClick }) => {
         <button
           type="button"
           onClick={onLockedSubscribeClick}
-          title="Subscriptions are Locked for Now - Coming Soon"
+          title="Subscribe - Enter Voucher Code"
           className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-all cursor-pointer active:scale-95"
         >
           <span>Subscribe</span>

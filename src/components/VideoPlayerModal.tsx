@@ -26,6 +26,7 @@ import {
   toDirectPlayableVideoUrl
 } from '../lib/offlineDownloads';
 import { isMkvUrl } from '../lib/mp4FastStart';
+import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 
 type ActiveQuality = '480p' | '720p' | '1080p';
 
@@ -65,6 +66,7 @@ export const VideoPlayerModal: React.FC = () => {
     toggleLikeMusicVideo,
     isMusicVideoLiked,
     updateWatchProgress,
+    hasActiveSubscription,
     showToast
   } = useMovieContext();
 
@@ -543,6 +545,8 @@ export const VideoPlayerModal: React.FC = () => {
   const isMusicLiked = isMusicVideo ? isMusicVideoLiked(item.musicVideoId || item.id) : false;
   const currentMusicLikesCount = Math.max(0, currentMusicVideo?.likesCount || 0);
   const currentMusicViewsCount = Math.max(0, currentMusicVideo?.viewsCount || 0);
+  const requiresSubscription =
+    !hasActiveSubscription && !item.isTrailer && !item.isPremiere && !item.offlineOnly;
 
   return (
     <div className="fixed inset-0 w-screen h-[100dvh] z-[100] bg-[#070709] flex flex-col overflow-y-auto">
@@ -596,8 +600,16 @@ export const VideoPlayerModal: React.FC = () => {
       </div>
 
       {/* Main Video Stage */}
-      <div className="relative w-full h-[56vh] min-h-[240px] max-h-[680px] bg-black flex items-center justify-center shrink-0">
-        {checkingOfflineBlob ? (
+      <div className="relative w-full min-h-[300px] bg-black flex items-center justify-center shrink-0 py-4 px-4 sm:min-h-[420px]">
+        {requiresSubscription ? (
+          <div className="w-full max-w-md rounded-3xl bg-[#111116] border border-white/10 shadow-2xl p-5 sm:p-6 my-2">
+            <VoucherUnlockPanel
+              compact
+              title="Enter Voucher Code to Watch"
+              onClose={handleExitPlayer}
+            />
+          </div>
+        ) : checkingOfflineBlob ? (
           <div className="text-center text-white p-6 space-y-2">
             <p className="text-sm font-bold">Loading offline video...</p>
           </div>

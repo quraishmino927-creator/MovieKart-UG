@@ -48,6 +48,7 @@ import {
 import {
   createInitialTrialDates,
   getUserTrialInfo,
+  formatOrdinalDate,
   TrialInfo,
   MS_PER_DAY,
   TRIAL_DURATION_DAYS,
@@ -75,7 +76,11 @@ import {
   MusicCategory,
   MUSIC_VIDEO_CATEGORIES,
   Premiere,
-  PremiereStatusMode
+  PremiereStatusMode,
+  VoucherPlanId,
+  VOUCHER_PLANS,
+  VoucherCode,
+  ActiveVoucherSubscription
 } from '../types';
 import { resolvePremiereStatus } from '../lib/premieres';
 
@@ -131,6 +136,10 @@ interface MovieContextType {
   staffEmail: string | null;
   adminAuthLoading: boolean;
   isAdminAuthenticated: boolean;
+  isAdminDeviceUnlocked: boolean;
+  hasActiveSubscription: boolean;
+  activeVoucherSubscription: ActiveVoucherSubscription | null;
+  vouchers: VoucherCode[];
   teamMembers: TeamMember[];
   toastMessage: string | null;
 
@@ -246,6 +255,16 @@ interface MovieContextType {
     momoPhone?: string
   ) => Promise<{ success: boolean; error?: string }>;
   setUserBillingStatus: (userId: string, status: TrialStatus) => Promise<void>;
+  generateVouchers: (planId: VoucherPlanId, count: number) => Promise<VoucherCode[]>;
+  redeemVoucherCode: (code: string) => Promise<{
+    success: boolean;
+    error?: string;
+    expiresAt?: number;
+    expiresFormatted?: string;
+    planLabel?: string;
+    durationDays?: number;
+    code?: string;
+  }>;
   logoutUser: () => Promise<void>;
   switchUserAccount: (user: UserAccount) => void;
 
@@ -368,6 +387,9 @@ const STORAGE_KEYS = {
   ADMIN_EMAIL: 'moviekart_ug_admin_email',
   LIKED_MUSIC_VIDEOS: 'moviekart_ug_liked_music_videos',
   PREMIERE_REMINDERS: 'moviekart_ug_premiere_reminders',
+  VOUCHERS: 'moviekart_ug_vouchers',
+  VOUCHER_SUBSCRIPTION: 'moviekart_ug_voucher_subscription',
+  ADMIN_DEVICE: 'moviekart_ug_admin_device',
 };
 
 function parseTimestampMs(val: unknown): number {
@@ -680,6 +702,64 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const isAdminAuthenticated = Boolean(adminUser || posterSessionEmail);
 
+  const [vouchers, setVouchers] = useState<VoucherCode[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.VOUCHERS);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [adminDeviceFlag, setAdminDeviceFlag] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.ADMIN_DEVICE) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [activeVoucherSubscription, setActiveVoucherSubscription] =
+    useState<ActiveVoucherSubscription | null>(() => {
+      try {
+        const savedUserId = localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
+        if (savedUserId) {
+          const userSub = localStorage.getItem(`${STORAGE_KEYS.VOUCHER_SUBSCRIPTION}_${savedUserId}`);
+          if (userSub) return JSON.parse(userSub);
+        }
+        const globalSub = localStorage.getItem(STORAGE_KEYS.VOUCHER_SUBSCRIPTION);
+        return globalSub ? JSON.parse(globalSub) : null;
+      } catch {
+        return null;
+      }
+    });
+
+  useEffect(() => {
+    if (adminUser && adminRole === 'Admin') {
+      setAdminDeviceFlag(true);
+      try {
+        localStorage.setItem(STORAGE_KEYS.ADMIN_DEVICE, 'true');
+      } catch {}
+    }
+  }, [adminUser, adminRole]);
+
+  const isAdminDeviceUnlocked =
+    (isAdminAuthenticated && adminRole === 'Admin') || adminDeviceFlag;
+
+  const currentUserHasPaidUntil = Boolean(
+    currentUser &&
+      (currentUser.isPaid === true || currentUser.trialStatus === 'Paid') &&
+      typeof currentUser.paidUntil === 'number' &&
+      currentUser.paidUntil > trialNowMs
+  );
+
+  const hasValidVoucherSub = Boolean(
+    activeVoucherSubscription && activeVoucherSubscription.expiresAt > trialNowMs
+  );
+
+  const hasActiveSubscription =
+    isAdminDeviceUnlocked || hasValidVoucherSub || currentUserHasPaidUntil;
+
   const isOwnedByCurrentStaff = (item: { createdBy?: string; createdByEmail?: string }): boolean => {
     if (adminRole === 'Admin') return true;
     if (adminRole !== 'Poster' || !staffEmail) return false;
@@ -803,9 +883,71 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (Array.isArray(data.watchHistory)) {
           setWatchHistory(data.watchHistory as WatchHistoryItem[]);
         }
+        if (
+          (data.isPaid === true || data.trialStatus === 'Paid') &&
+          remotePaidUntil &&
+          remotePaidUntil > Date.now()
+        ) {
+          const syncedSub: ActiveVoucherSubscription = {
+            code: typeof data.activeVoucherCode === 'string' ? data.activeVoucherCode : 'VIP-PASS',
+            planId:
+              data.activeVoucherPlan === '3 Days'
+                ? '3d'
+                : data.activeVoucherPlan === '2 Weeks'
+                  ? '14d'
+                  : '30d',
+            planLabel:
+              typeof data.activeVoucherPlan === 'string' && data.activeVoucherPlan
+                ? data.activeVoucherPlan
+                : '1 Month',
+            priceUgx: 0,
+            durationDays: 30,
+            unlockedAt: parseTimestampMs(data.paidAt) || Date.now(),
+            expiresAt: remotePaidUntil,
+            userId: savedId,
+          };
+          setActiveVoucherSubscription(syncedSub);
+          try {
+            localStorage.setItem(
+              `${STORAGE_KEYS.VOUCHER_SUBSCRIPTION}_${savedId}`,
+              JSON.stringify(syncedSub)
+            );
+            localStorage.setItem(STORAGE_KEYS.VOUCHER_SUBSCRIPTION, JSON.stringify(syncedSub));
+          } catch {}
+        }
       })
       .catch(() => {});
-  }, []);
+
+    getDoc(doc(db, 'voucher_subscriptions', savedId))
+      .then((subSnap) => {
+        if (!subSnap.exists()) return;
+        const d = subSnap.data() as Record<string, unknown>;
+        const exp = parseTimestampMs(d.expiresAt);
+        if (exp > Date.now()) {
+          const restored: ActiveVoucherSubscription = {
+            code: typeof d.code === 'string' ? d.code : 'VOUCHER',
+            planId: (d.planId === '3d' || d.planId === '14d' || d.planId === '30d' ? d.planId : '30d') as VoucherPlanId,
+            planLabel: typeof d.planLabel === 'string' ? d.planLabel : '1 Month',
+            priceUgx: Number(d.priceUgx) || 0,
+            durationDays: Number(d.durationDays) || 30,
+            unlockedAt: parseTimestampMs(d.unlockedAt) || Date.now(),
+            expiresAt: exp,
+            userId: savedId,
+          };
+          setActiveVoucherSubscription((prev) =>
+            prev && prev.expiresAt >= restored.expiresAt ? prev : restored
+          );
+          try {
+            localStorage.setItem(
+              `${STORAGE_KEYS.VOUCHER_SUBSCRIPTION}_${savedId}`,
+              JSON.stringify(restored)
+            );
+            localStorage.setItem(STORAGE_KEYS.VOUCHER_SUBSCRIPTION, JSON.stringify(restored));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
 
   // 2. Real-time Firestore listener for "movies" collection
   const parseRealRatingsMap = (raw: unknown): Record<string, number> => {
@@ -1495,6 +1637,58 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return () => unsubscribe();
   }, [adminUser?.uid]);
 
+  // Real-time Firestore listener for "vouchers" collection
+  useEffect(() => {
+    const targetDb = adminUser ? adminDb : db;
+    const vouchersRef = collection(targetDb, 'vouchers');
+    const unsubscribe = onSnapshot(
+      vouchersRef,
+      (snapshot) => {
+        const remoteVouchers: VoucherCode[] = snapshot.docs.map((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          const planId = (
+            d.planId === '3d' || d.planId === '14d' || d.planId === '30d' ? d.planId : '30d'
+          ) as VoucherPlanId;
+          const cfg = VOUCHER_PLANS.find((p) => p.id === planId) || VOUCHER_PLANS[2];
+          return {
+            id: docSnap.id,
+            code: typeof d.code === 'string' && d.code ? d.code : docSnap.id,
+            planId,
+            planLabel:
+              d.planLabel === '3 Days' || d.planLabel === '2 Weeks' || d.planLabel === '1 Month'
+                ? d.planLabel
+                : cfg.label,
+            priceUgx: typeof d.priceUgx === 'number' ? d.priceUgx : cfg.priceUgx,
+            durationDays: typeof d.durationDays === 'number' ? d.durationDays : cfg.durationDays,
+            status: d.status === 'used' ? 'used' : 'unused',
+            usedBy: typeof d.usedBy === 'string' ? d.usedBy : undefined,
+            usedByUserId: typeof d.usedByUserId === 'string' ? d.usedByUserId : undefined,
+            usedAt: parseTimestampMs(d.usedAt) || undefined,
+            expiresAt: parseTimestampMs(d.expiresAt) || undefined,
+            createdAt: parseTimestampMs(d.createdAt) || Date.now(),
+            createdBy: typeof d.createdBy === 'string' ? d.createdBy : undefined,
+          };
+        });
+
+        setVouchers((prev) => {
+          const map = new Map<string, VoucherCode>();
+          prev.forEach((v) => map.set(v.code, v));
+          remoteVouchers.forEach((v) => map.set(v.code, v));
+          const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          try {
+            localStorage.setItem(STORAGE_KEYS.VOUCHERS, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      },
+      () => {
+        // Fallback cleanly to local voucher cache
+      }
+    );
+
+    return () => unsubscribe();
+  }, [adminUser?.uid]);
+
   // Keep selectedMovieForDetails synced if live Firestore data updates
   useEffect(() => {
     if (selectedMovieForDetails) {
@@ -2093,14 +2287,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const ensureTrialAllowsPlayback = (): boolean => {
     if ((activeTab === 'admin' || activeTab === 'poster') && isAdminAuthenticated) return true;
+    if (isAdminDeviceUnlocked) return true;
     if (!currentUser) {
       showToast('Please sign up or log in to watch.');
-      return false;
-    }
-    const liveTrial = getUserTrialInfo(currentUser, Date.now());
-    if (liveTrial.isExpired) {
-      showToast('Trial Ended — Subscribe Now on your Profile page to continue watching.');
-      setActiveTab('profile');
       return false;
     }
     if (currentUser.status === 'suspended') {
@@ -2820,6 +3009,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         localStorage.removeItem(STORAGE_KEYS.POSTER_SESSION);
         if (!invitedPoster) {
           localStorage.setItem(STORAGE_KEYS.ADMIN_EMAIL, cleanEmail);
+          localStorage.setItem(STORAGE_KEYS.ADMIN_DEVICE, 'true');
+          setAdminDeviceFlag(true);
         }
       } catch {}
       showToast(invitedPoster ? `Signed in as Poster (${cleanEmail})` : 'Admin signed in with Firebase Auth');
@@ -2995,8 +3186,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       console.error('Admin sign out error:', error);
     }
     setPosterSessionEmail(null);
+    setAdminDeviceFlag(false);
     try {
       localStorage.removeItem(STORAGE_KEYS.POSTER_SESSION);
+      localStorage.removeItem(STORAGE_KEYS.ADMIN_DEVICE);
     } catch {}
     showToast('Signed out of Admin Portal');
   };
@@ -4209,6 +4402,242 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return { success: true };
   };
 
+  // Generate unique Voucher Codes in Admin (3 Days / 2 Weeks / 1 Month)
+  const generateVouchers = async (planId: VoucherPlanId, count: number): Promise<VoucherCode[]> => {
+    const plan = VOUCHER_PLANS.find((p) => p.id === planId) || VOUCHER_PLANS[0];
+    const safeCount = Math.max(1, Math.min(100, Math.floor(count || 10)));
+    const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const existingCodes = new Set<string>(vouchers.map((v) => v.code.toUpperCase()));
+    const createdList: VoucherCode[] = [];
+    const now = Date.now();
+
+    for (let i = 0; i < safeCount; i++) {
+      let code = '';
+      for (let attempt = 0; attempt < 50; attempt++) {
+        let suffix = '';
+        for (let j = 0; j < 4; j++) {
+          suffix += charset.charAt(Math.floor(Math.random() * charset.length));
+        }
+        const candidate = `KART-${plan.codeSegment}-${suffix}`;
+        if (!existingCodes.has(candidate)) {
+          existingCodes.add(candidate);
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) continue;
+
+      const voucherObj: VoucherCode = {
+        id: code,
+        code,
+        planId: plan.id,
+        planLabel: plan.label,
+        priceUgx: plan.priceUgx,
+        durationDays: plan.durationDays,
+        status: 'unused',
+        createdAt: now + i,
+        createdBy: staffEmail || adminUser?.email || 'admin',
+      };
+      createdList.push(voucherObj);
+    }
+
+    const nextVouchers = [...createdList, ...vouchers];
+    setVouchers(nextVouchers);
+    try {
+      localStorage.setItem(STORAGE_KEYS.VOUCHERS, JSON.stringify(nextVouchers));
+    } catch {}
+
+    const targetDb = adminAuth.currentUser ? adminDb : db;
+    await Promise.all(
+      createdList.map((v) =>
+        setDoc(doc(targetDb, 'vouchers', v.code), {
+          ...v,
+        }).catch(() => {})
+      )
+    );
+
+    showToast(`Generated ${createdList.length} ${plan.label} voucher codes!`);
+    return createdList;
+  };
+
+  // Redeem Voucher Code for Viewer (saves to localStorage + Firestore, marks voucher used)
+  const redeemVoucherCode = async (rawCode: string) => {
+    const cleanCode = rawCode.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanCode) {
+      return {
+        success: false,
+        error: 'Code already used or invalid. Buy new code on WhatsApp 0741094332',
+      };
+    }
+
+    let matchedVoucher: VoucherCode | undefined = vouchers.find(
+      (v) => v.code.toUpperCase() === cleanCode
+    );
+
+    // Check live Firestore vouchers/{code} first so used status across devices is authoritative
+    try {
+      const snap = await getDoc(doc(db, 'vouchers', cleanCode));
+      if (snap.exists()) {
+        const d = snap.data() as Record<string, unknown>;
+        const planId = (
+          d.planId === '3d' || d.planId === '14d' || d.planId === '30d' ? d.planId : '30d'
+        ) as VoucherPlanId;
+        const cfg = VOUCHER_PLANS.find((p) => p.id === planId) || VOUCHER_PLANS[2];
+        matchedVoucher = {
+          id: snap.id,
+          code: typeof d.code === 'string' && d.code ? d.code : snap.id,
+          planId,
+          planLabel:
+            d.planLabel === '3 Days' || d.planLabel === '2 Weeks' || d.planLabel === '1 Month'
+              ? d.planLabel
+              : cfg.label,
+          priceUgx: typeof d.priceUgx === 'number' ? d.priceUgx : cfg.priceUgx,
+          durationDays: typeof d.durationDays === 'number' ? d.durationDays : cfg.durationDays,
+          status: d.status === 'used' ? 'used' : 'unused',
+          usedBy: typeof d.usedBy === 'string' ? d.usedBy : undefined,
+          usedByUserId: typeof d.usedByUserId === 'string' ? d.usedByUserId : undefined,
+          usedAt: parseTimestampMs(d.usedAt) || undefined,
+          expiresAt: parseTimestampMs(d.expiresAt) || undefined,
+          createdAt: parseTimestampMs(d.createdAt) || Date.now(),
+        };
+      }
+    } catch {
+      // Fallback to local state / cache
+    }
+
+    if (!matchedVoucher || matchedVoucher.status === 'used') {
+      return {
+        success: false,
+        error: 'Code already used or invalid. Buy new code on WhatsApp 0741094332',
+      };
+    }
+
+    const now = Date.now();
+    const existingExpiry = Math.max(
+      activeVoucherSubscription?.expiresAt || 0,
+      currentUser?.paidUntil || 0
+    );
+    const baseMs = existingExpiry > now ? existingExpiry : now;
+    const expiresAt = baseMs + matchedVoucher.durationDays * MS_PER_DAY;
+    const usedByLabel =
+      currentUser?.name || currentUser?.phone || currentUser?.email || 'MovieKart User';
+    const userId = currentUser?.id || 'guest_device';
+
+    const usedVoucher: VoucherCode = {
+      ...matchedVoucher,
+      status: 'used',
+      usedBy: usedByLabel,
+      usedByUserId: userId,
+      usedAt: now,
+      expiresAt,
+    };
+
+    // Update vouchers list + localStorage immediately
+    setVouchers((prev) => {
+      const updated = [usedVoucher, ...prev.filter((v) => v.code !== usedVoucher.code)];
+      try {
+        localStorage.setItem(STORAGE_KEYS.VOUCHERS, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+
+    // Mark voucher used in Firestore
+    try {
+      await updateDoc(doc(db, 'vouchers', usedVoucher.code), {
+        status: 'used',
+        usedBy: usedByLabel,
+        usedByUserId: userId,
+        usedAt: now,
+        expiresAt,
+      });
+    } catch {
+      if (adminAuth.currentUser) {
+        await updateDoc(doc(adminDb, 'vouchers', usedVoucher.code), {
+          status: 'used',
+          usedBy: usedByLabel,
+          usedByUserId: userId,
+          usedAt: now,
+          expiresAt,
+        }).catch(() => {});
+      }
+    }
+
+    // Save active subscription in localStorage + Firestore
+    const subRecord: ActiveVoucherSubscription = {
+      code: usedVoucher.code,
+      planId: usedVoucher.planId,
+      planLabel: usedVoucher.planLabel,
+      priceUgx: usedVoucher.priceUgx,
+      durationDays: usedVoucher.durationDays,
+      unlockedAt: now,
+      expiresAt,
+      userId,
+    };
+    setActiveVoucherSubscription(subRecord);
+    try {
+      localStorage.setItem(STORAGE_KEYS.VOUCHER_SUBSCRIPTION, JSON.stringify(subRecord));
+      localStorage.setItem(
+        `${STORAGE_KEYS.VOUCHER_SUBSCRIPTION}_${userId}`,
+        JSON.stringify(subRecord)
+      );
+    } catch {}
+
+    if (currentUser) {
+      const upgraded: UserAccount = {
+        ...currentUser,
+        isPaid: true,
+        trialStatus: 'Paid',
+        paidAt: now,
+        paidUntil: expiresAt,
+        subscription: 'MovieKart VIP',
+        activeVoucherCode: usedVoucher.code,
+        activeVoucherPlan: usedVoucher.planLabel,
+        status: 'active',
+      };
+      setCurrentUser(upgraded);
+      setUsers((prev) => [upgraded, ...prev.filter((u) => u.id !== upgraded.id)]);
+      try {
+        localStorage.setItem(`moviekart_ug_user_${upgraded.id}_profile`, JSON.stringify(upgraded));
+      } catch {}
+
+      await setDoc(
+        doc(db, 'users', upgraded.id),
+        {
+          isPaid: true,
+          trialStatus: 'Paid',
+          paidAt: now,
+          paidUntil: expiresAt,
+          subscription: 'MovieKart VIP',
+          activeVoucherCode: usedVoucher.code,
+          activeVoucherPlan: usedVoucher.planLabel,
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
+
+    await setDoc(
+      doc(db, 'voucher_subscriptions', userId),
+      {
+        ...subRecord,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch(() => {});
+
+    const expiresFormatted = formatOrdinalDate(expiresAt);
+    showToast(`Unlocked until ${expiresFormatted}`);
+    return {
+      success: true,
+      expiresAt,
+      expiresFormatted,
+      planLabel: usedVoucher.planLabel,
+      durationDays: usedVoucher.durationDays,
+      code: usedVoucher.code,
+    };
+  };
+
   const deleteUser = (userId: string) => {
     setUsers((prev) => prev.filter((u) => u.id !== userId));
     deleteDoc(doc(adminAuth.currentUser ? adminDb : db, 'users', userId)).catch(() => {});
@@ -4505,6 +4934,24 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       const userWH = localStorage.getItem(`moviekart_ug_user_${user.id}_watch_history`);
       setWatchHistory(userWH ? JSON.parse(userWH) : []);
+
+      const userSub = localStorage.getItem(`${STORAGE_KEYS.VOUCHER_SUBSCRIPTION}_${user.id}`);
+      if (userSub) {
+        setActiveVoucherSubscription(JSON.parse(userSub));
+      } else if (user.paidUntil && user.paidUntil > Date.now()) {
+        setActiveVoucherSubscription({
+          code: user.activeVoucherCode || 'VIP-PASS',
+          planId: '30d',
+          planLabel: user.activeVoucherPlan || '1 Month',
+          priceUgx: 0,
+          durationDays: 30,
+          unlockedAt: user.paidAt || Date.now(),
+          expiresAt: user.paidUntil,
+          userId: user.id,
+        });
+      } else {
+        setActiveVoucherSubscription(null);
+      }
     } catch (e) {
       console.warn('Error activating user session', e);
     }
@@ -5086,6 +5533,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         adminUser,
         adminAuthLoading,
         isAdminAuthenticated,
+        isAdminDeviceUnlocked,
+        hasActiveSubscription,
+        activeVoucherSubscription,
+        vouchers,
         adminRole,
         staffEmail,
         teamMembers,
@@ -5138,6 +5589,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         updateUserProfile,
         subscribeCurrentUser,
         setUserBillingStatus,
+        generateVouchers,
+        redeemVoucherCode,
         logoutUser,
         switchUserAccount,
         loginAdminWithEmail,

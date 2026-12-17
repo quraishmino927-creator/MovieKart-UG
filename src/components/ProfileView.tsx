@@ -156,6 +156,9 @@ export const ProfileView: React.FC = () => {
     updateUserProfile,
     logoutUser,
     setActiveTab,
+    hasActiveSubscription,
+    activeVoucherSubscription,
+    isAdminDeviceUnlocked,
     showToast
   } = useMovieContext();
 
@@ -288,8 +291,6 @@ export const ProfileView: React.FC = () => {
 
   // Resolve immutable trialEndDate & paid status (Firestore read-once takes precedence over local cache)
   const syncedState = firestoreTrialState?.userId === currentUser.id ? firestoreTrialState : null;
-  const isUserPaid =
-    syncedState?.isPaid || currentUser.isPaid === true || currentUser.trialStatus === 'Paid';
   const savedTrialStartDate =
     syncedState?.trialStartDate ||
     currentUser.trialStartDate ||
@@ -299,6 +300,15 @@ export const ProfileView: React.FC = () => {
     syncedState?.trialEndDate ||
     currentUser.trialEndDate ||
     savedTrialStartDate + TRIAL_DURATION_DAYS * MS_PER_DAY;
+  const activePaidUntilMs =
+    activeVoucherSubscription?.expiresAt ||
+    syncedState?.paidUntil ||
+    currentUser.paidUntil ||
+    (currentUser.paidAt ? currentUser.paidAt + PAID_CYCLE_DAYS * MS_PER_DAY : savedTrialEndDate);
+  const isUserPaid =
+    hasActiveSubscription ||
+    ((syncedState?.isPaid || currentUser.isPaid === true || currentUser.trialStatus === 'Paid') &&
+      activePaidUntilMs > nowMs);
   const totalTrialDurationMs = Math.max(
     MS_PER_DAY,
     savedTrialEndDate - savedTrialStartDate > 0
@@ -306,12 +316,7 @@ export const ProfileView: React.FC = () => {
       : TRIAL_DURATION_DAYS * MS_PER_DAY
   );
   const countdown = getTrialCountdownParts(savedTrialEndDate, nowMs, totalTrialDurationMs);
-  const isTrialEnded = !isUserPaid && (currentUser.trialStatus === 'Expired' || countdown.isExpired);
-
-  const activePaidUntilMs =
-    syncedState?.paidUntil ||
-    currentUser.paidUntil ||
-    (currentUser.paidAt ? currentUser.paidAt + PAID_CYCLE_DAYS * MS_PER_DAY : savedTrialEndDate);
+  const isTrialEnded = !isUserPaid;
 
   // Progress bar color rules: Green 14-8 days, Yellow 7-2 days, Red + flashing at 1 day left
   const daysRemaining = countdown.daysLeftCeil;
@@ -446,7 +451,7 @@ export const ProfileView: React.FC = () => {
         }`}
       >
         {isUserPaid ? (
-          /* PAID STATE: Hide countdown completely, show "Subscribed - Active Until [date]" */
+          /* PAID / ADMIN UNLOCKED STATE */
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div className="w-12 h-12 rounded-2xl bg-[#25D366]/15 border border-[#25D366]/40 flex items-center justify-center text-[#25D366] shrink-0">
@@ -455,21 +460,28 @@ export const ProfileView: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-base sm:text-lg font-extrabold text-white font-['Outfit']">
-                    Subscribed - Active Until {formatOrdinalDate(activePaidUntilMs)}
+                    {isAdminDeviceUnlocked
+                      ? 'Admin Device Unlocked (No Code Needed)'
+                      : `Unlocked until ${formatOrdinalDate(activePaidUntilMs)}`}
                   </h2>
                 </div>
                 <p className="text-xs text-emerald-300 font-semibold mt-0.5">
-                  {currentUser.subscription === 'Free Pass' ? 'MovieKart VIP' : currentUser.subscription} · Unlimited Movies, TV Shows, Live TV &amp; Music Videos
+                  {activeVoucherSubscription?.planLabel
+                    ? `${activeVoucherSubscription.planLabel} Plan (${activeVoucherSubscription.code})`
+                    : currentUser.subscription === 'Free Pass'
+                      ? 'MovieKart VIP'
+                      : currentUser.subscription}{' '}
+                  · Unlimited Movies, TV Shows, Live TV &amp; Music Videos
                 </p>
               </div>
             </div>
             <span className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#25D366]/15 border border-[#25D366]/40 text-[#25D366] text-xs font-extrabold shrink-0">
               <Crown className="w-3.5 h-3.5" />
-              <span>ACTIVE MEMBER</span>
+              <span>{isAdminDeviceUnlocked ? 'ADMIN UNLOCKED' : 'ACTIVE MEMBER'}</span>
             </span>
           </div>
-        ) : isTrialEnded ? (
-          /* EXPIRED STATE (0): Show "Trial Ended" + Big Green "Subscribe Now" button */
+        ) : (
+          /* NOT SUBSCRIBED STATE: Show 3 plans + Enter Voucher Code button */
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start sm:items-center gap-3.5">
               <div className="w-12 h-12 rounded-2xl bg-[#E50914]/15 border border-[#E50914]/45 flex items-center justify-center text-[#E50914] shrink-0">
@@ -477,13 +489,14 @@ export const ProfileView: React.FC = () => {
               </div>
               <div className="space-y-1">
                 <span className="inline-block px-2 py-0.5 rounded bg-[#E50914]/20 border border-[#E50914]/40 text-[10px] font-extrabold uppercase tracking-wider text-red-300">
-                  Your Free Trial
+                  Subscription Required
                 </span>
-                <h2 className="text-xl sm:text-2xl font-black text-white font-['Outfit']">
-                  Trial Ended
+                <h2 className="text-lg sm:text-xl font-black text-white font-['Outfit']">
+                  Subscribe with Voucher Code
                 </h2>
                 <p className="text-xs text-gray-300">
-                  Expired on <span className="text-white font-semibold">{formatOrdinalDate(savedTrialEndDate)}</span>. Playback is paused until you subscribe.
+                  3 Days 2,000 | 2 Weeks 6,000 | 1 Month 10,000 — Buy via WhatsApp{' '}
+                  <span className="text-[#25D366] font-bold">0741094332</span>
                 </p>
               </div>
             </div>
@@ -494,89 +507,8 @@ export const ProfileView: React.FC = () => {
               className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-black text-sm sm:text-base shadow-xl shadow-[#25D366]/25 flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shrink-0"
             >
               <Crown className="w-5 h-5" />
-              <span>Subscribe Now</span>
+              <span>Enter Voucher Code</span>
             </button>
-          </div>
-        ) : (
-          /* ACTIVE FREE TRIAL: Live ticking 4-box single row [DAYS] | [HOURS] | [MINUTES] | [SECONDS] */
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-[#E50914]/15 border border-[#E50914]/35 flex items-center justify-center text-[#E50914] shrink-0">
-                  <Clock className="w-4 h-4" />
-                </div>
-                <h2 className="text-base sm:text-lg font-extrabold text-white font-['Outfit'] tracking-tight">
-                  Your Free Trial
-                </h2>
-              </div>
-
-              <span
-                className={`px-2.5 py-1 rounded-full border text-[10px] sm:text-xs font-extrabold uppercase tracking-wider ${progressBarTone.badgeClass}`}
-              >
-                {progressBarTone.statusLabel}
-              </span>
-            </div>
-
-            {/* 4 Countdown Boxes in ONE single row on phones & desktop */}
-            <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
-              <div className="rounded-2xl bg-black/60 border border-white/10 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
-                <p className="text-xl sm:text-3xl font-black text-white font-['Outfit'] tabular-nums leading-none">
-                  {countdown.days}
-                </p>
-                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
-                  DAYS
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-black/60 border border-white/10 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
-                <p className="text-xl sm:text-3xl font-black text-white font-['Outfit'] tabular-nums leading-none">
-                  {String(countdown.hours).padStart(2, '0')}
-                </p>
-                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
-                  HOURS
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-black/60 border border-white/10 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
-                <p className="text-xl sm:text-3xl font-black text-white font-['Outfit'] tabular-nums leading-none">
-                  {String(countdown.minutes).padStart(2, '0')}
-                </p>
-                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
-                  MINUTES
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-black/60 border border-[#E50914]/35 py-2.5 px-1 sm:py-3.5 sm:px-3 text-center">
-                <p className="text-xl sm:text-3xl font-black text-[#E50914] font-['Outfit'] tabular-nums leading-none">
-                  {String(countdown.seconds).padStart(2, '0')}
-                </p>
-                <p className="text-[9px] sm:text-[11px] font-extrabold tracking-wider text-gray-400 uppercase mt-1.5">
-                  SECONDS
-                </p>
-              </div>
-            </div>
-
-            {/* Color-coded Progress Bar: Green 14-8d, Yellow 7-2d, Red + flashing at 1d left */}
-            <div className="space-y-1.5">
-              <progress
-                value={Math.max(4, Math.round(countdown.progressPercent))}
-                max={100}
-                aria-label="Free trial remaining time"
-                className={`block w-full h-2.5 rounded-full overflow-hidden appearance-none [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-value]:rounded-full [&::-moz-progress-bar]:rounded-full ${progressBarTone.progressClass}`}
-              />
-
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <p className="text-gray-300 font-semibold tabular-nums">
-                  Expires:{' '}
-                  <span className="text-white font-bold">
-                    {formatOrdinalDate(savedTrialEndDate)}
-                  </span>
-                </p>
-                <span className="text-[11px] text-gray-400 font-semibold tabular-nums">
-                  {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left of 14
-                </span>
-              </div>
-            </div>
           </div>
         )}
       </section>

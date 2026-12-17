@@ -109,6 +109,49 @@ export type ContentMode = 'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres
 
 export type TrialStatus = 'Free Trial' | 'Paid' | 'Expired';
 
+export type VoucherPlanId = '3d' | '14d' | '30d';
+
+export interface VoucherPlanConfig {
+  id: VoucherPlanId;
+  label: '3 Days' | '2 Weeks' | '1 Month';
+  priceUgx: number;
+  durationDays: number;
+  codeSegment: '3D' | '14D' | '30D';
+}
+
+export const VOUCHER_PLANS: VoucherPlanConfig[] = [
+  { id: '3d', label: '3 Days', priceUgx: 2000, durationDays: 3, codeSegment: '3D' },
+  { id: '14d', label: '2 Weeks', priceUgx: 6000, durationDays: 14, codeSegment: '14D' },
+  { id: '30d', label: '1 Month', priceUgx: 10000, durationDays: 30, codeSegment: '30D' },
+];
+
+export interface VoucherCode {
+  id: string;
+  code: string;
+  planId: VoucherPlanId;
+  planLabel: '3 Days' | '2 Weeks' | '1 Month';
+  priceUgx: number;
+  durationDays: number;
+  status: 'unused' | 'used';
+  usedBy?: string;
+  usedByUserId?: string;
+  usedAt?: number;
+  expiresAt?: number;
+  createdAt: number;
+  createdBy?: string;
+}
+
+export interface ActiveVoucherSubscription {
+  code: string;
+  planId: VoucherPlanId;
+  planLabel: string;
+  priceUgx: number;
+  durationDays: number;
+  unlockedAt: number;
+  expiresAt: number;
+  userId?: string;
+}
+
 export type TeamRole = 'Admin' | 'Poster';
 
 export interface TeamMember {
@@ -382,6 +425,8 @@ export interface UserAccount {
   isPaid?: boolean;
   paidAt?: number;
   paidUntil?: number;
+  activeVoucherCode?: string;
+  activeVoucherPlan?: string;
   momoProvider: 'MTN Mobile Money' | 'Airtel Money';
   storageUsedMb: number;
   downloadsCount: number;

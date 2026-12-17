@@ -22,7 +22,7 @@ import { BottomNavBar } from './components/BottomNavBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { WhatsAppSupportButton } from './components/WhatsAppSupportButton';
 import { SubscriptionLockedModal } from './components/SubscriptionLockedModal';
-import { WifiOff, Film, Loader2, AlertCircle } from 'lucide-react';
+import { WifiOff, Film, Loader2, AlertCircle, Ticket, MessageCircle } from 'lucide-react';
 import { Movie, NAMED_VJS, VJFilter } from './types';
 
 const normalizeLabel = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -63,7 +63,8 @@ const MainContent: React.FC = () => {
     firestoreError,
     offlineMode,
     toastMessage,
-    currentlyPlayingItem
+    currentlyPlayingItem,
+    hasActiveSubscription
   } = useMovieContext();
 
   const [filterVJOnly, setFilterVJOnly] = useState(false);
@@ -241,6 +242,41 @@ const MainContent: React.FC = () => {
         <div className="bg-amber-500/20 border-b border-amber-500/40 px-4 py-2 text-center text-xs text-amber-200 font-semibold flex items-center justify-center gap-2">
           <WifiOff className="w-4 h-4 text-amber-400" />
           <span>Offline Mode is ON — Showing downloaded content ready to stream without internet data.</span>
+        </div>
+      )}
+
+      {/* Subscription / Voucher Banner (shown ONLY when not subscribed and not Admin device) */}
+      {!hasActiveSubscription && !currentlyPlayingItem && activeTab !== 'premieres' && (
+        <div className="bg-gradient-to-r from-[#1a0b0d] via-[#14141c] to-[#0b1a11] border-b border-white/10 px-3 sm:px-6 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-gray-100 font-semibold">
+              <Ticket className="w-4 h-4 text-[#E50914] shrink-0" />
+              <span>
+                Subscribe - <strong className="text-white">3 Days 2,000</strong> |{' '}
+                <strong className="text-white">2 Weeks 6,000</strong> |{' '}
+                <strong className="text-white">1 Month 10,000</strong> - Enter Voucher Code
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSubscriptionLockedModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E50914] hover:bg-red-700 text-white font-extrabold text-[11px] sm:text-xs shadow transition-all cursor-pointer active:scale-95"
+              >
+                <Ticket className="w-3.5 h-3.5" />
+                <span>Enter Voucher Code</span>
+              </button>
+              <a
+                href="https://wa.me/256741094332"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-[11px] sm:text-xs shadow transition-all active:scale-95"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>WhatsApp: 0741094332</span>
+              </a>
+            </div>
+          </div>
         </div>
       )}
 
