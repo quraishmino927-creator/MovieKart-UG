@@ -170,6 +170,39 @@ export function toDirectPlayableVideoUrl(rawUrl: string): string {
   return trimmed;
 }
 
+/**
+ * Converts any Google Drive URL (/view, /preview, /uc, /open, drive.usercontent.google.com)
+ * into the Google Drive Preview Embed iframe URL: https://drive.google.com/file/d/FILE_ID/preview
+ * Works for BOTH MP4 and MKV files inside an iframe with full play controls.
+ */
+export function toGoogleDrivePreviewEmbedUrl(rawUrl: string): string {
+  const fileId = extractGoogleDriveFileId(rawUrl);
+  if (!fileId) return '';
+  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+}
+
+/**
+ * Resolves any movie/video link into an iframe-embeddable URL.
+ * Google Drive links always use Drive Preview Embed (/preview).
+ */
+export function toIframePlayerUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+
+  const drivePreview = toGoogleDrivePreviewEmbedUrl(trimmed);
+  if (drivePreview) return drivePreview;
+
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('streamtape') && trimmed.includes('/v/')) {
+    return trimmed.replace('/v/', '/e/');
+  }
+  if (lower.includes('mixdrop') && trimmed.includes('/f/')) {
+    return trimmed.replace('/f/', '/e/');
+  }
+
+  return trimmed;
+}
+
 export function isSafeExternalHttpUrl(rawUrl: string): boolean {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return false;
