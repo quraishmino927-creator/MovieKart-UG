@@ -10,6 +10,7 @@ import {
   ResolvedYouTubeStream,
 } from '../lib/liveChannels';
 import { Radio, Play, Eye, X, ExternalLink, Tv, Loader2, Film } from 'lucide-react';
+import { toIframePlayerUrl } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 
 const ChannelLogo: React.FC<{ channel: LiveTVChannel; className?: string }> = ({
@@ -389,14 +390,17 @@ export const LiveTVSection: React.FC = () => {
                   className="w-full h-full bg-black"
                 />
               ) : (
-                <video
-                  key={activeLiveChannel.id}
-                  controls
-                  autoPlay
-                  playsInline
-                  src={activeLiveChannel.youtubeLiveUrl}
-                  className="w-full h-full bg-black object-contain"
-                />
+                <div className="relative w-full h-full overflow-hidden bg-black">
+                  <iframe
+                    key={activeLiveChannel.id}
+                    src={toIframePlayerUrl(activeLiveChannel.youtubeLiveUrl)}
+                    title={activeLiveChannel.name}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                    allowFullScreen
+                    style={{ height: 'calc(100% + 106px)', marginTop: '-56px' }}
+                    className="w-full border-0 bg-black"
+                  />
+                </div>
               )}
             </div>
             )}

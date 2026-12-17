@@ -20,32 +20,21 @@ import {
   Maximize2,
   Minimize2,
   Volume2,
-  VolumeX,
-  Settings,
-  Loader2,
-  RotateCcw,
-  RotateCw
+  VolumeX
 } from 'lucide-react';
 import { Episode, Movie, MusicVideo, TVShow, VJTrack } from '../types';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
-  buildDriveDirectUcUrl,
-  buildDriveTranscodeProxyUrl,
-  buildVideoProxyUrl,
   detectVideoHost,
-  extractGoogleDriveFileId,
   getOfflineVideoRecord,
-  toDirectPlayableVideoUrl
+  toDirectPlayableVideoUrl,
+  toIframePlayerUrl
 } from '../lib/offlineDownloads';
-import { isMkvUrl } from '../lib/mp4FastStart';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 
 type ActiveQuality = '480p' | '720p' | '1080p';
-type DriveStreamStage = 'uc_direct' | 'transcoded';
-type NonDriveStage = 'direct' | 'proxy';
 
 const QUALITIES: ActiveQuality[] = ['480p', '720p', '1080p'];
-const PLAYBACK_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
 function formatTime(timeInSec: number): string {
   if (!Number.isFinite(timeInSec) || timeInSec < 0) return '0:00';
@@ -58,6 +47,27 @@ function formatTime(timeInSec: number): string {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
+function parseDurationStringToSeconds(raw?: string): number {
+  if (!raw) return 5400; // 1h 30m default if duration not specified
+  const text = raw.trim().toLowerCase();
+  const hMatch = text.match(/(\d+)\s*h/);
+  const mMatch = text.match(/(\d+)\s*m/);
+  const sMatch = text.match(/(\d+)\s*s/);
+  if (hMatch || mMatch || sMatch) {
+    const h = hMatch ? Number(hMatch[1]) : 0;
+    const m = mMatch ? Number(mMatch[1]) : 0;
+    const s = sMatch ? Number(sMatch[1]) : 0;
+    const total = h * 3600 + m * 60 + s;
+    return total > 0 ? total : 5400;
+  }
+  const parts = text.split(':').map((p) => Number(p));
+  if (parts.every((n) => Number.isFinite(n))) {
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+  }
+  return 5400;
+}
+
 export const VideoPlayerModal: React.FC = () => {
   const {
     currentlyPlayingItem,
@@ -68,6 +78,8 @@ export const VideoPlayerModal: React.FC = () => {
     movies,
     tvShows,
     musicVideos,
+    watchlist,
+    toggleWatchlist,
     playMovie,
     playEpisode,
     playMusicVideo,
@@ -78,36 +90,19 @@ export const VideoPlayerModal: React.FC = () => {
     showToast
   } = useMovieContext();
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerStageRef = useRef<HTMLDivElement | null>(null);
-  const lastSavedTimeRef = useRef<number>(0);
-  const pendingResumeTimeRef = useRef<number | null>(null);
-  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeStreamKeyRef = useRef<string>('');
 
   const [activeQuality, setActiveQuality] = useState<ActiveQuality>('720p');
   const [usingBackupLink, setUsingBackupLink] = useState<boolean>(false);
-  const [driveStage, setDriveStage] = useState<DriveStreamStage>('uc_direct');
-  const [nonDriveStage, setNonDriveStage] = useState<NonDriveStage>('direct');
-  const [isConvertingForPhone, setIsConvertingForPhone] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
-  const [playbackError, setPlaybackError] = useState<string>('');
-  const [hasEnded, setHasEnded] = useState<boolean>(false);
-  const [autoPlayCountdown, setAutoPlayCountdown] = useState<number | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [activeVJTrack, setActiveVJTrack] = useState<VJTrack | null>(selectedVJTrack);
 
-  // Custom MovieKart player controls state
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [isBuffering, setIsBuffering] = useState<boolean>(true);
-  const [currentTime, setCurrentTime] = useState<number>(0);
-  const [duration, setDuration] = useState<number>(0);
-  const [bufferedEnd, setBufferedEnd] = useState<number>(0);
+  // App Player Foreground UI state on top of embedded Drive link
+  const [isPlayingUi, setIsPlayingUi] = useState<boolean>(false);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [volume, setVolume] = useState<number>(1);
   const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [controlsVisible, setControlsVisible] = useState<boolean>(true);
-  const [showSettingsMenu, setShowSettingsMenu] = useState<boolean>(false);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   // Offline IndexedDB playback ONLY when opened with offlineOnly
   const [localOfflineUrl, setLocalOfflineUrl] = useState<string>('');
@@ -151,6 +146,7 @@ export const VideoPlayerModal: React.FC = () => {
     [url480p, url720p, url1080p]
   );
 
+  // Pick URL for chosen quality; ALL Drive links resolve to https://drive.google.com/file/d/FILE_ID/preview
   const resolveQualityUrl = useCallback(
     (q: ActiveQuality): string => {
       const ordered =
@@ -159,8 +155,6 @@ export const VideoPlayerModal: React.FC = () => {
           : q === '720p'
             ? [url720p, primaryVideoUrl, url480p, url1080p]
             : [url1080p, primaryVideoUrl, url720p, url480p];
-      const mp4First = ordered.find((u) => Boolean(u) && !isMkvUrl(u));
-      if (mp4First) return mp4First;
       return ordered.find(Boolean) || dlMkvUrl || '';
     },
     [url480p, url720p, url1080p, primaryVideoUrl, dlMkvUrl]
@@ -169,39 +163,37 @@ export const VideoPlayerModal: React.FC = () => {
   const activeRawUrl =
     usingBackupLink && hasBackupLink ? backupVideoUrl : resolveQualityUrl(activeQuality);
 
-  const trimmedActiveUrl = (activeRawUrl || '').trim();
-  const driveFileId = extractGoogleDriveFileId(trimmedActiveUrl);
-  const hostInfo = detectVideoHost(trimmedActiveUrl);
-  const isDriveLink = Boolean(driveFileId) || hostInfo.kind === 'drive';
-  const isYouTube =
-    !item?.offlineOnly && (hostInfo.kind === 'youtube' || isYouTubeUrl(trimmedActiveUrl));
+  const isMusicVideo = Boolean(item?.isMusicVideo);
+  const currentMusicVideo: MusicVideo | undefined = isMusicVideo
+    ? musicVideos.find((mv) => mv.id === (item?.musicVideoId || item?.id))
+    : undefined;
+
+  const totalDurationSec = parseDurationStringToSeconds(
+    currentMusicVideo?.duration || item?.duration || parentMovie?.duration
+  );
 
   useEffect(() => {
     setActiveVJTrack(selectedVJTrack);
   }, [selectedVJTrack]);
 
-  // Reset player state when opening a new item — red 720p selected by default
+  // Reset player state when opening a new item — 720p selected red by default
   useEffect(() => {
     if (!item) return;
     setActiveQuality('720p');
     setUsingBackupLink(false);
-    setDriveStage('uc_direct');
-    setNonDriveStage('direct');
-    setIsConvertingForPhone(false);
     setReloadNonce(0);
-    setPlaybackError('');
-    setHasEnded(false);
-    setAutoPlayCountdown(null);
-    setIsPlaying(false);
-    setIsBuffering(true);
-    setCurrentTime(0);
-    setDuration(0);
-    setBufferedEnd(0);
-    setControlsVisible(true);
-    setShowSettingsMenu(false);
-    lastSavedTimeRef.current = 0;
-    pendingResumeTimeRef.current = item.startTime && item.startTime > 0 ? item.startTime : null;
+    setElapsedSec(item.startTime && item.startTime > 0 ? item.startTime : 0);
+    setIsPlayingUi(false);
   }, [item?.id]);
+
+  // Advance foreground progress timer when playing
+  useEffect(() => {
+    if (!item || !isPlayingUi) return;
+    const timer = setInterval(() => {
+      setElapsedSec((prev) => Math.min(totalDurationSec, prev + 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [item?.id, isPlayingUi, totalDurationSec]);
 
   // Lock body scroll while player is open
   useEffect(() => {
@@ -269,6 +261,11 @@ export const VideoPlayerModal: React.FC = () => {
   const isPlayingLocalOffline = Boolean(item?.offlineOnly && localOfflineUrl);
   const missingOfflineBlob = Boolean(item?.offlineOnly && !checkingOfflineBlob && !localOfflineUrl);
 
+  const trimmedActiveUrl = (activeRawUrl || '').trim();
+  const hostInfo = detectVideoHost(trimmedActiveUrl);
+  const isYouTube =
+    !item?.offlineOnly && (hostInfo.kind === 'youtube' || isYouTubeUrl(trimmedActiveUrl));
+
   useEffect(() => {
     if (!isYouTube || !trimmedActiveUrl) {
       setResolvedYoutubeUrl('');
@@ -290,40 +287,15 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(trimmedActiveUrl) : '';
 
-  // Compute MovieKart <video src> with automatic MKV -> Drive Transcoded MP4 stream fallback (ZERO Drive UI)
-  const effectiveVideoSrc = (() => {
+  // Source: Same embedded Google link (https://drive.google.com/file/d/FILE_ID/preview) for ALL videos
+  const iframeSrc = (() => {
     if (item?.offlineOnly) return localOfflineUrl;
-    if (!trimmedActiveUrl || isYouTube) return '';
-
-    if (isDriveLink && driveFileId) {
-      if (driveStage === 'transcoded') {
-        const transcodedUrl = buildDriveTranscodeProxyUrl(driveFileId, activeQuality);
-        return reloadNonce > 0 ? `${transcodedUrl}&mk_r=${reloadNonce}` : transcodedUrl;
-      }
-      // Step 1: Drive direct download link https://drive.google.com/uc?export=download&id=FILE_ID (via CORS/virus-scan proxy)
-      const directUc = buildDriveDirectUcUrl(driveFileId);
-      const proxiedUc = buildVideoProxyUrl(directUc);
-      return reloadNonce > 0 ? `${proxiedUc}&mk_r=${reloadNonce}` : proxiedUc;
-    }
-
-    // Non-Drive MP4 / M3U8 / R2 links: Play directly in <video> tag when HTTPS direct stream, otherwise via /proxy
-    const preferProxyImmediately =
-      nonDriveStage === 'proxy' || hostInfo.isEmbedHost || !hostInfo.isDirectStream;
-
-    if (preferProxyImmediately) {
-      const proxied = buildVideoProxyUrl(trimmedActiveUrl);
-      return reloadNonce > 0 ? `${proxied}&mk_r=${reloadNonce}` : proxied;
-    }
-
-    if (reloadNonce > 0) {
-      const sep = trimmedActiveUrl.includes('?') ? '&' : '?';
-      return `${trimmedActiveUrl}${sep}mk_r=${reloadNonce}`;
-    }
-    return trimmedActiveUrl;
+    if (!trimmedActiveUrl) return '';
+    if (isYouTube) return youtubeSrc;
+    return toIframePlayerUrl(trimmedActiveUrl);
   })();
 
-  const streamKey = `${item?.id || 'none'}:${activeQuality}:${driveStage}:${nonDriveStage}:${effectiveVideoSrc}:${reloadNonce}`;
-  activeStreamKeyRef.current = streamKey;
+  const streamKey = `${item?.id || 'none'}:${activeQuality}:${iframeSrc}:${reloadNonce}`;
 
   const safeOriginalExternalUrl = (() => {
     if (!trimmedActiveUrl) return '';
@@ -351,11 +323,6 @@ export const VideoPlayerModal: React.FC = () => {
     }
     return '';
   })();
-
-  const isMusicVideo = Boolean(item?.isMusicVideo);
-  const currentMusicVideo: MusicVideo | undefined = isMusicVideo
-    ? musicVideos.find((mv) => mv.id === (item?.musicVideoId || item?.id))
-    : undefined;
 
   const nextUpMusicVideos: MusicVideo[] = React.useMemo(() => {
     if (!isMusicVideo || !item) return [];
@@ -386,31 +353,6 @@ export const VideoPlayerModal: React.FC = () => {
     currentMusicVideo,
     musicVideos
   ]);
-
-  useEffect(() => {
-    if (!hasEnded || !isMusicVideo || nextUpMusicVideos.length === 0) {
-      setAutoPlayCountdown(null);
-      return;
-    }
-    setAutoPlayCountdown(5);
-  }, [hasEnded, isMusicVideo, item?.id, nextUpMusicVideos.length]);
-
-  useEffect(() => {
-    if (autoPlayCountdown === null) return;
-    if (autoPlayCountdown <= 0) {
-      const nextSong = nextUpMusicVideos[0];
-      setAutoPlayCountdown(null);
-      if (nextSong) {
-        setHasEnded(false);
-        playMusicVideo(nextSong);
-      }
-      return;
-    }
-    const timer = setTimeout(() => {
-      setAutoPlayCountdown((prev) => (prev !== null ? prev - 1 : null));
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [autoPlayCountdown, nextUpMusicVideos, playMusicVideo]);
 
   const nextEpisodeInfo: { show: TVShow; seasonNumber: number; episode: Episode } | null =
     React.useMemo(() => {
@@ -477,76 +419,26 @@ export const VideoPlayerModal: React.FC = () => {
       .slice(0, 6);
   }, [item?.id, item?.movieId, isMusicVideo, parentMovie, currentShow, movies]);
 
-  const saveProgress = (time: number, totalDuration?: number) => {
-    if (!item || item.isTrailer || item.isMusicVideo || item.offlineOnly || time < 5) return;
-    const dur = totalDuration || videoRef.current?.duration || 1;
-    if (!Number.isFinite(dur) || dur <= 0) return;
-
-    if (item.episodeNumber) {
+  const handleExitPlayer = () => {
+    if (item && !item.isTrailer && !item.isMusicVideo && !item.offlineOnly && elapsedSec >= 5) {
       updateWatchProgress({
-        id: item.id,
-        itemId: item.id,
-        type: 'episode',
-        title: item.subTitle?.split(': ')[1] || item.title,
-        showTitle: item.showTitle || item.title,
+        id: parentMovie?.id || item.id,
+        itemId: parentMovie?.id || item.id,
+        type: item.episodeNumber ? 'episode' : 'movie',
+        title: parentMovie?.title || item.title,
+        showTitle: item.showTitle,
         seasonNumber: item.seasonNumber,
         episodeNumber: item.episodeNumber,
-        thumbnailUrl: item.posterUrl,
-        backdropUrl: item.backdropUrl,
+        thumbnailUrl: parentMovie?.backdropUrl || parentMovie?.posterUrl || item.posterUrl,
+        backdropUrl: parentMovie?.backdropUrl || item.backdropUrl,
         videoUrl: item.videoUrl,
-        genre: 'Ugandan Hits',
-        durationString: formatTime(dur),
-        currentTime: time,
-        duration: dur,
+        genre: parentMovie?.genre || 'Action',
+        durationString: formatTime(totalDurationSec),
+        currentTime: elapsedSec,
+        duration: totalDurationSec,
         vjTrackName: activeVJTrack?.name,
         vjTrackId: activeVJTrack?.id
       });
-    } else {
-      const matchedMovie =
-        parentMovie || movies.find((m) => m.id === item.id || m.id === item.movieId);
-      updateWatchProgress({
-        id: matchedMovie?.id || item.id,
-        itemId: matchedMovie?.id || item.id,
-        type: 'movie',
-        title: matchedMovie?.title || item.title,
-        thumbnailUrl: matchedMovie?.backdropUrl || matchedMovie?.posterUrl || item.posterUrl,
-        backdropUrl: matchedMovie?.backdropUrl || item.backdropUrl,
-        videoUrl: item.videoUrl,
-        genre: matchedMovie?.genre || 'Action',
-        durationString: matchedMovie?.duration || formatTime(dur),
-        currentTime: time,
-        duration: dur,
-        vjTrackName: activeVJTrack?.name,
-        vjTrackId: activeVJTrack?.id
-      });
-    }
-  };
-
-  const scheduleHideControls = useCallback(() => {
-    if (hideControlsTimerRef.current) {
-      clearTimeout(hideControlsTimerRef.current);
-      hideControlsTimerRef.current = null;
-    }
-    setControlsVisible(true);
-    if (videoRef.current && !videoRef.current.paused) {
-      hideControlsTimerRef.current = setTimeout(() => {
-        setControlsVisible(false);
-        setShowSettingsMenu(false);
-      }, 3500);
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (hideControlsTimerRef.current) {
-        clearTimeout(hideControlsTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleExitPlayer = () => {
-    if (videoRef.current && !isYouTube) {
-      saveProgress(videoRef.current.currentTime, videoRef.current.duration);
     }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -563,87 +455,22 @@ export const VideoPlayerModal: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item?.id, isYouTube]);
-
-  const handleTogglePlayPause = () => {
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (vid.paused) {
-      vid.play().catch(() => {});
-    } else {
-      vid.pause();
-    }
-    scheduleHideControls();
-  };
-
-  const handleSeekBy = (deltaSec: number) => {
-    const vid = videoRef.current;
-    if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
-    const next = Math.min(Math.max(0, vid.currentTime + deltaSec), vid.duration);
-    vid.currentTime = next;
-    setCurrentTime(next);
-    scheduleHideControls();
-  };
-
-  const handleSeekSlider = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const vid = videoRef.current;
-    const target = Number(e.target.value);
-    if (!vid || !Number.isFinite(target)) return;
-    vid.currentTime = target;
-    setCurrentTime(target);
-    scheduleHideControls();
-  };
-
-  const handleToggleMute = () => {
-    const vid = videoRef.current;
-    if (!vid) return;
-    const nextMuted = !isMuted;
-    vid.muted = nextMuted;
-    setIsMuted(nextMuted);
-    if (!nextMuted && volume === 0) {
-      vid.volume = 0.8;
-      setVolume(0.8);
-    }
-    scheduleHideControls();
-  };
-
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const vid = videoRef.current;
-    const val = Number(e.target.value);
-    if (!vid || !Number.isFinite(val)) return;
-    vid.volume = val;
-    vid.muted = val === 0;
-    setVolume(val);
-    setIsMuted(val === 0);
-    scheduleHideControls();
-  };
-
-  const handleChangeSpeed = (rate: number) => {
-    const vid = videoRef.current;
-    if (vid) vid.playbackRate = rate;
-    setPlaybackRate(rate);
-    setShowSettingsMenu(false);
-    showToast(`Speed: ${rate}x`);
-  };
+  }, [item?.id]);
 
   const handleToggleFullscreen = async () => {
     const stageEl = playerStageRef.current as
       | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
       | null;
-    const vidEl = videoRef.current as
-      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
-      | null;
+    if (!stageEl) return;
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
         return;
       }
-      if (stageEl && typeof stageEl.requestFullscreen === 'function') {
+      if (typeof stageEl.requestFullscreen === 'function') {
         await stageEl.requestFullscreen();
-      } else if (stageEl && typeof stageEl.webkitRequestFullscreen === 'function') {
+      } else if (typeof stageEl.webkitRequestFullscreen === 'function') {
         await stageEl.webkitRequestFullscreen();
-      } else if (vidEl && typeof vidEl.webkitEnterFullscreen === 'function') {
-        vidEl.webkitEnterFullscreen();
       }
       try {
         const orientation = screen.orientation as ScreenOrientation & {
@@ -654,71 +481,37 @@ export const VideoPlayerModal: React.FC = () => {
         // orientation lock optional
       }
     } catch {
-      if (vidEl && typeof vidEl.webkitEnterFullscreen === 'function') {
-        try {
-          vidEl.webkitEnterFullscreen();
-        } catch {
-          // ignore
-        }
-      }
+      // Ignore fullscreen denial
     }
   };
 
   const handleQualityChange = (q: ActiveQuality) => {
-    if (videoRef.current && Number.isFinite(videoRef.current.currentTime) && videoRef.current.currentTime > 0) {
-      pendingResumeTimeRef.current = videoRef.current.currentTime;
-    }
     setUsingBackupLink(false);
-    setPlaybackError('');
-    setIsConvertingForPhone(false);
-    setHasEnded(false);
-    setIsBuffering(true);
     setActiveQuality(q);
-    setShowSettingsMenu(false);
     showToast(hasSeparateQualityUrl(q) ? `Switched to ${q}` : `Quality: ${q}`);
   };
 
   const handleReload = () => {
-    if (videoRef.current && Number.isFinite(videoRef.current.currentTime) && videoRef.current.currentTime > 0) {
-      pendingResumeTimeRef.current = videoRef.current.currentTime;
-    }
-    setPlaybackError('');
-    setIsConvertingForPhone(false);
-    setHasEnded(false);
-    setIsBuffering(true);
-    setDriveStage('uc_direct');
-    setNonDriveStage('direct');
     setReloadNonce((n) => n + 1);
+    setIsPlayingUi(false);
     showToast('Reloading player...');
   };
 
-  const handleSwitchToTranscodedMp4 = () => {
-    if (!isDriveLink || !driveFileId) return;
-    if (videoRef.current && Number.isFinite(videoRef.current.currentTime) && videoRef.current.currentTime > 0) {
-      pendingResumeTimeRef.current = videoRef.current.currentTime;
-    }
-    setPlaybackError('');
-    setIsBuffering(true);
-    setIsConvertingForPhone(true);
-    setDriveStage('transcoded');
-    setShowSettingsMenu(false);
-    setReloadNonce((n) => n + 1);
-  };
-
-  const handleShareMusicVideo = async () => {
+  const handleShareItem = async () => {
     if (!item) return;
-    const songTitle = currentMusicVideo?.title || item.title;
-    const artistName = currentMusicVideo?.artist || item.artist || '';
+    const titleLabel = isMusicVideo
+      ? `${currentMusicVideo?.title || item.title} - ${currentMusicVideo?.artist || item.artist || ''}`
+      : item.title;
     const shareUrl =
       typeof window !== 'undefined'
         ? window.location.origin
         : 'https://moviekart-ug.quraishmino927.workers.dev';
-    const shareText = `Watch "${songTitle}" by ${artistName} on MovieKart UG`;
+    const shareText = `Watch "${titleLabel}" on MovieKart UG`;
 
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({
-          title: `${songTitle} - ${artistName} | MovieKart UG`,
+          title: `${titleLabel} | MovieKart UG`,
           text: shareText,
           url: shareUrl
         });
@@ -731,7 +524,7 @@ export const VideoPlayerModal: React.FC = () => {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(`${shareText} — ${shareUrl}`);
-        showToast('Song link copied!');
+        showToast('Link copied!');
         return;
       }
     } catch {
@@ -744,7 +537,21 @@ export const VideoPlayerModal: React.FC = () => {
 
   const downloadInfo = getDownloadStatus(item.id);
   const isDownloaded = Boolean(downloadInfo?.status === 'completed' && downloadInfo?.hasLocalBlob);
-  const isMusicLiked = isMusicVideo ? isMusicVideoLiked(item.musicVideoId || item.id) : false;
+
+  const watchTargetId = parentMovie?.id || currentShow?.id || item.movieId || item.id;
+  const isLiked = isMusicVideo
+    ? isMusicVideoLiked(item.musicVideoId || item.id)
+    : watchlist.includes(watchTargetId);
+
+  const handleToggleLike = () => {
+    if (isMusicVideo) {
+      void toggleLikeMusicVideo(item.musicVideoId || item.id);
+    } else if (watchTargetId) {
+      toggleWatchlist(watchTargetId);
+      showToast(isLiked ? 'Removed from Liked' : 'Added to Liked');
+    }
+  };
+
   const currentMusicLikesCount = Math.max(0, currentMusicVideo?.likesCount || 0);
   const currentMusicViewsCount = Math.max(0, currentMusicVideo?.viewsCount || 0);
   const requiresSubscription =
@@ -760,94 +567,34 @@ export const VideoPlayerModal: React.FC = () => {
     currentShow?.synopsis ||
     '';
 
-  const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-  const bufferedPercent = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const progressPercent =
+    totalDurationSec > 0 ? Math.min(100, (elapsedSec / totalDurationSec) * 100) : 0;
 
   return (
     <div className="fixed inset-0 w-screen h-[100dvh] z-[100] bg-[#070709] flex flex-col overflow-y-auto">
-      {/* 1. Top bar on player: [← Back] [Movie Title] [480p] [720p] [1080p] [Fullscreen] — red 720p selected */}
-      <div className="w-full bg-black border-b border-white/10 px-2 sm:px-4 py-2 flex items-center justify-between gap-1.5 shrink-0 sticky top-0 z-30">
-        <button
-          type="button"
-          onClick={handleExitPlayer}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-[#E50914] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back</span>
-        </button>
-
-        <h2 className="min-w-0 flex-1 text-xs sm:text-sm font-extrabold text-white truncate font-['Outfit'] px-1">
-          {item.title}
-        </h2>
-
-        <div className="flex items-center gap-1 shrink-0">
-          {!isYouTube && !item.offlineOnly && (
-            <div className="flex items-center gap-1">
-              {QUALITIES.map((q) => {
-                const active = activeQuality === q;
-                const configured = hasSeparateQualityUrl(q);
-                return (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => handleQualityChange(q)}
-                    title={configured ? `Stream ${q}` : `Quality ${q}`}
-                    className={`px-2 py-1 rounded-md text-[11px] font-extrabold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#E50914] text-white shadow-sm shadow-red-600/40'
-                        : configured
-                          ? 'bg-white/10 text-gray-200 hover:bg-white/20'
-                          : 'bg-white/5 text-gray-400 hover:bg-white/15'
-                    }`}
-                  >
-                    {q}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {!requiresSubscription && (effectiveVideoSrc || youtubeSrc) && (
-            <button
-              type="button"
-              onClick={() => void handleToggleFullscreen()}
-              aria-label={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-              title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer shrink-0"
-            >
-              {isFullscreen ? (
-                <Minimize2 className="w-4 h-4" />
-              ) : (
-                <Maximize2 className="w-4 h-4" />
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 2. MovieKart's OWN Video Player Stage (NO Google Drive iframe UI) */}
+      {/* Player Stage Container (Background Embedded Google Preview + Foreground MovieKart App Player UI) */}
       <div
         ref={playerStageRef}
-        onMouseMove={scheduleHideControls}
         className={`relative w-full bg-black flex items-center justify-center shrink-0 select-none ${
-          isFullscreen ? 'h-screen w-screen' : ''
-        }`}
+          isFullscreen ? 'h-screen w-screen' : 'max-w-5xl mx-auto aspect-video min-h-[230px] sm:min-h-[420px] max-h-[72vh]'
+        } overflow-hidden`}
       >
         {requiresSubscription ? (
-          <div className="w-full max-w-md rounded-3xl bg-[#111116] border border-white/10 shadow-2xl p-5 sm:p-6 my-5 mx-3">
-            <VoucherUnlockPanel
-              compact
-              title="Enter Voucher Code to Watch"
-              onClose={handleExitPlayer}
-            />
+          <div className="w-full h-full flex items-center justify-center p-4 overflow-y-auto bg-[#070709]">
+            <div className="w-full max-w-md rounded-3xl bg-[#111116] border border-white/10 shadow-2xl p-5 sm:p-6">
+              <VoucherUnlockPanel
+                compact
+                title="Enter Voucher Code to Watch"
+                onClose={handleExitPlayer}
+              />
+            </div>
           </div>
         ) : checkingOfflineBlob ? (
-          <div className="w-full max-w-5xl aspect-video flex flex-col items-center justify-center gap-2 text-center text-white p-6">
-            <Loader2 className="w-8 h-8 text-[#E50914] animate-spin" />
+          <div className="w-full h-full flex items-center justify-center text-white p-6">
             <p className="text-sm font-bold">Loading offline video...</p>
           </div>
         ) : missingOfflineBlob ? (
-          <div className="w-full max-w-md mx-auto text-center p-8 space-y-3">
+          <div className="w-full max-w-md mx-auto text-center p-6 space-y-3">
             <div className="w-12 h-12 mx-auto rounded-2xl bg-[#E50914]/20 border border-[#E50914]/40 flex items-center justify-center text-[#E50914]">
               <WifiOff className="w-6 h-6" />
             </div>
@@ -863,511 +610,202 @@ export const VideoPlayerModal: React.FC = () => {
               Back
             </button>
           </div>
-        ) : !effectiveVideoSrc && !isYouTube ? (
-          <div className="w-full max-w-md mx-auto text-center p-8 space-y-3">
+        ) : !iframeSrc ? (
+          <div className="w-full max-w-md mx-auto text-center p-6 space-y-3">
             <AlertCircle className="w-10 h-10 text-[#E50914] mx-auto" />
             <h3 className="text-sm sm:text-base font-extrabold text-white">No Streaming Link</h3>
             <p className="text-xs text-gray-300">
-              Add a video link in Admin Panel for this title.
+              Add a Google Drive link in Admin Panel for this title.
             </p>
           </div>
-        ) : isYouTube ? (
-          <div
-            className={`w-full ${
-              isFullscreen
-                ? 'h-full w-full'
-                : 'max-w-5xl mx-auto aspect-video min-h-[225px] sm:min-h-[420px] max-h-[72vh]'
-            } bg-black overflow-hidden relative`}
-          >
+        ) : (
+          <>
+            {/* BACKGROUND SOURCE: Embedded Google Drive Preview (/preview) cropped to hide Drive top bar, Drive logo & Drive bottom bar */}
             <iframe
-              src={youtubeSrc}
+              key={streamKey}
+              src={iframeSrc}
               title={item.title}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
-              className="w-full h-full border-0 bg-black"
-            />
-          </div>
-        ) : (
-          <div
-            className={`relative w-full overflow-hidden bg-black ${
-              isFullscreen
-                ? 'h-full w-full'
-                : 'max-w-5xl mx-auto aspect-video min-h-[225px] sm:min-h-[420px] max-h-[72vh]'
-            }`}
-          >
-            {/* MovieKart Native <video> with Custom App Controls (controls={false}) */}
-            <video
-              key={streamKey}
-              ref={videoRef}
-              src={effectiveVideoSrc}
-              poster={item.backdropUrl || item.posterUrl}
-              playsInline
-              autoPlay
-              preload="metadata"
-              controls={false}
-              onClick={() => {
-                if (showSettingsMenu) {
-                  setShowSettingsMenu(false);
-                  return;
-                }
-                setControlsVisible((v) => !v);
-              }}
-              onLoadStart={() => {
-                setIsBuffering(true);
-              }}
-              onWaiting={() => {
-                setIsBuffering(true);
-              }}
-              onLoadedMetadata={() => {
-                const vid = videoRef.current;
-                if (!vid) return;
-                vid.volume = volume;
-                vid.muted = isMuted;
-                vid.playbackRate = playbackRate;
-                if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                  setDuration(vid.duration);
-                }
-                const resumeTarget = pendingResumeTimeRef.current;
-                if (
-                  resumeTarget &&
-                  resumeTarget > 0 &&
-                  (!Number.isFinite(vid.duration) || resumeTarget < vid.duration)
-                ) {
-                  vid.currentTime = resumeTarget;
-                  setCurrentTime(resumeTarget);
-                  lastSavedTimeRef.current = resumeTarget;
-                  pendingResumeTimeRef.current = null;
-                }
-              }}
-              onCanPlay={() => {
-                setIsBuffering(false);
-                setIsConvertingForPhone(false);
-                setPlaybackError('');
-              }}
-              onPlaying={() => {
-                setIsPlaying(true);
-                setIsBuffering(false);
-                setIsConvertingForPhone(false);
-                setPlaybackError('');
-                setHasEnded(false);
-                scheduleHideControls();
-              }}
-              onPause={() => {
-                setIsPlaying(false);
-                setControlsVisible(true);
-              }}
-              onProgress={() => {
-                const vid = videoRef.current;
-                if (!vid || vid.buffered.length === 0) return;
-                try {
-                  const end = vid.buffered.end(vid.buffered.length - 1);
-                  if (Number.isFinite(end)) setBufferedEnd(end);
-                } catch {
-                  // ignore
-                }
-              }}
-              onTimeUpdate={() => {
-                const vid = videoRef.current;
-                if (!vid) return;
-                setCurrentTime(vid.currentTime || 0);
-                if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                  setDuration(vid.duration);
-                }
-                if (Math.abs(vid.currentTime - lastSavedTimeRef.current) >= 4) {
-                  lastSavedTimeRef.current = vid.currentTime;
-                  saveProgress(vid.currentTime, vid.duration);
-                }
-              }}
-              onEnded={() => {
-                setIsPlaying(false);
-                setHasEnded(true);
-                setControlsVisible(true);
-              }}
-              onError={() => {
-                const errKey = streamKey;
-                setIsPlaying(false);
-                setIsBuffering(false);
-
-                // Automatic MKV -> Phone Transcoded MP4 Stream fallback (NO Drive iframe!)
-                if (!item?.offlineOnly && isDriveLink && driveFileId) {
-                  if (driveStage === 'uc_direct') {
-                    if (
-                      videoRef.current &&
-                      Number.isFinite(videoRef.current.currentTime) &&
-                      videoRef.current.currentTime > 0
-                    ) {
-                      pendingResumeTimeRef.current = videoRef.current.currentTime;
-                    }
-                    setIsConvertingForPhone(true);
-                    setIsBuffering(true);
-                    setPlaybackError('');
-                    setDriveStage('transcoded');
-                    return;
-                  }
-
-                  // Transcoded stream also failed — probe proxy JSON for exact reason
-                  fetch(buildDriveTranscodeProxyUrl(driveFileId, activeQuality), {
-                    method: 'HEAD',
-                    cache: 'no-store'
-                  })
-                    .then((res) => (res.ok ? null : res.json().catch(() => null)))
-                    .then((data) => {
-                      if (activeStreamKeyRef.current !== errKey) return;
-                      setIsConvertingForPhone(false);
-                      setPlaybackError(
-                        typeof data?.error === 'string' && data.error.trim()
-                          ? data.error.trim()
-                          : 'Could not stream on this phone. Tap Download or Open Original Link.'
-                      );
-                    })
-                    .catch(() => {
-                      if (activeStreamKeyRef.current !== errKey) return;
-                      setIsConvertingForPhone(false);
-                      setPlaybackError(
-                        'Could not stream on this phone. Tap Download or Open Original Link.'
-                      );
-                    });
-                  return;
-                }
-
-                // Non-Drive URL: try /proxy once if direct failed
-                if (!item?.offlineOnly && nonDriveStage === 'direct' && hostInfo.isDirectStream) {
-                  setIsBuffering(true);
-                  setPlaybackError('');
-                  setNonDriveStage('proxy');
-                  return;
-                }
-
-                setIsConvertingForPhone(false);
-                if (isMkvUrl(trimmedActiveUrl)) {
-                  setPlaybackError(
-                    'This MKV format cannot decode on phone browser. Tap Download to play.'
-                  );
-                } else {
-                  setPlaybackError('Cannot play this video link. Tap Reload or Download.');
-                }
-              }}
-              className="w-full h-full object-contain bg-black"
+              onLoad={() => setIsPlayingUi(true)}
+              style={
+                isYouTube || item.offlineOnly
+                  ? { height: '100%' }
+                  : { height: 'calc(100% + 106px)', marginTop: '-56px' }
+              }
+              className="w-full border-0 bg-black"
             />
 
-            {/* "Converting for phone..." / Buffering Spinner Overlay */}
-            {(isConvertingForPhone || (isBuffering && !playbackError)) && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/55 px-4 text-center">
-                <Loader2 className="w-10 h-10 text-[#E50914] animate-spin mb-2" />
-                {isConvertingForPhone && (
-                  <>
-                    <p className="text-sm sm:text-base font-extrabold text-white">
-                      Converting for phone...
-                    </p>
-                    <p className="text-[11px] sm:text-xs text-gray-300 mt-0.5">
-                      Loading MP4 stream in MovieKart player
-                    </p>
-                  </>
-                )}
-              </div>
-            )}
-
-            {/* Center Play/Pause + -10s / +10s Touch Controls on Phone */}
-            {!playbackError && !isConvertingForPhone && (controlsVisible || !isPlaying) && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-6 sm:gap-10">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSeekBy(-10);
-                  }}
-                  aria-label="Rewind 10 seconds"
-                  className="pointer-events-auto w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center backdrop-blur-sm cursor-pointer active:scale-90 transition-transform"
-                >
-                  <RotateCcw className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleTogglePlayPause();
-                  }}
-                  aria-label={isPlaying ? 'Pause' : 'Play'}
-                  className="pointer-events-auto w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#E50914]/95 hover:bg-[#E50914] text-white flex items-center justify-center shadow-2xl shadow-red-600/50 cursor-pointer active:scale-95 transition-transform"
-                >
-                  {isPlaying ? (
-                    <Pause className="w-6 h-6 sm:w-7 sm:h-7 fill-white" />
-                  ) : (
-                    <Play className="w-6 h-6 sm:w-7 sm:h-7 fill-white translate-x-0.5" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSeekBy(10);
-                  }}
-                  aria-label="Forward 10 seconds"
-                  className="pointer-events-auto w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/60 hover:bg-black/80 border border-white/20 text-white flex items-center justify-center backdrop-blur-sm cursor-pointer active:scale-90 transition-transform"
-                >
-                  <RotateCw className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
-              </div>
-            )}
-
-            {/* MovieKart Custom Bottom Control Bar: Progress Bar, Time, Play/Pause, Volume, Settings Gear, Fullscreen */}
-            {!playbackError && (controlsVisible || !isPlaying) && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 sm:px-4 pb-2.5 pt-8 space-y-1.5"
+            {/* FOREGROUND TOP BAR: [← Back small] [Title small] [480p small pill] [720p small pill RED] [1080p small pill] */}
+            <div className="absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-2 sm:px-3 py-2 flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={handleExitPlayer}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/70 hover:bg-[#E50914] text-white text-[11px] font-bold border border-white/15 transition-colors cursor-pointer shrink-0"
               >
-                {/* Seekable Progress Bar */}
-                <div className="relative w-full h-5 flex items-center group">
-                  <div className="w-full h-1.5 rounded-full bg-white/25 overflow-hidden relative">
-                    <div
-                      className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
-                      style={{ width: `${bufferedPercent}%` }}
-                    />
-                    <div
-                      className="absolute inset-y-0 left-0 bg-[#E50914] rounded-full"
-                      style={{ width: `${progressPercent}%` }}
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration > 0 ? duration : 100}
-                    step={0.5}
-                    value={Math.min(currentTime, duration > 0 ? duration : 100)}
-                    onChange={handleSeekSlider}
-                    aria-label="Seek video progress"
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                  />
-                </div>
+                <ArrowLeft className="w-3 h-3" />
+                <span>Back</span>
+              </button>
 
-                {/* Controls Row: Play/Pause, Volume, Time, Settings Gear, Fullscreen */}
-                <div className="flex items-center justify-between gap-2 text-white">
-                  <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                    <button
-                      type="button"
-                      onClick={handleTogglePlayPause}
-                      aria-label={isPlaying ? 'Pause' : 'Play'}
-                      className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer shrink-0"
-                    >
-                      {isPlaying ? (
-                        <Pause className="w-4 h-4 fill-white" />
-                      ) : (
-                        <Play className="w-4 h-4 fill-white" />
-                      )}
-                    </button>
+              <h2 className="min-w-0 flex-1 text-[11px] sm:text-xs font-extrabold text-white truncate font-['Outfit'] px-1">
+                {item.title}
+              </h2>
 
-                    {/* Volume Icon + Compact Slider */}
-                    <div className="flex items-center gap-1.5 shrink-0">
+              {!isYouTube && !item.offlineOnly && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {QUALITIES.map((q) => {
+                    const active = activeQuality === q;
+                    return (
                       <button
+                        key={q}
                         type="button"
-                        onClick={handleToggleMute}
-                        aria-label={isMuted ? 'Unmute' : 'Mute'}
-                        className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                        onClick={() => handleQualityChange(q)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#E50914] text-white shadow-sm shadow-red-600/40'
+                            : 'bg-black/70 text-gray-200 border border-white/15 hover:bg-white/20'
+                        }`}
                       >
-                        {isMuted || volume === 0 ? (
-                          <VolumeX className="w-4 h-4 text-red-400" />
-                        ) : (
-                          <Volume2 className="w-4 h-4" />
-                        )}
+                        {q}
                       </button>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={isMuted ? 0 : volume}
-                        onChange={handleVolumeChange}
-                        aria-label="Volume"
-                        className="w-14 sm:w-20 accent-[#E50914] h-1 cursor-pointer"
-                      />
-                    </div>
-
-                    {/* Time: current / total */}
-                    <span className="text-[11px] sm:text-xs font-semibold tabular-nums text-gray-200 truncate">
-                      {formatTime(currentTime)} / {formatTime(duration)}
-                    </span>
-                  </div>
-
-                  {/* Right Group: Settings Gear + Fullscreen */}
-                  <div className="relative flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowSettingsMenu((prev) => !prev)}
-                      aria-label="Player Settings"
-                      title="Settings"
-                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                        showSettingsMenu ? 'bg-[#E50914] text-white' : 'hover:bg-white/15'
-                      }`}
-                    >
-                      <Settings className="w-4 h-4" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleFullscreen()}
-                      aria-label={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-                      title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-                      className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
-                    >
-                      {isFullscreen ? (
-                        <Minimize2 className="w-4 h-4" />
-                      ) : (
-                        <Maximize2 className="w-4 h-4" />
-                      )}
-                    </button>
-
-                    {/* Settings Gear Popover */}
-                    {showSettingsMenu && (
-                      <div className="absolute right-0 bottom-10 w-56 rounded-2xl bg-[#12121a]/95 border border-white/15 shadow-2xl p-3 space-y-3 backdrop-blur-md z-30">
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">
-                            Quality
-                          </p>
-                          <div className="grid grid-cols-3 gap-1">
-                            {QUALITIES.map((q) => (
-                              <button
-                                key={q}
-                                type="button"
-                                onClick={() => handleQualityChange(q)}
-                                className={`py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
-                                  activeQuality === q
-                                    ? 'bg-[#E50914] text-white'
-                                    : 'bg-white/10 text-gray-300 hover:bg-white/20'
-                                }`}
-                              >
-                                {q}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">
-                            Playback Speed
-                          </p>
-                          <div className="flex flex-wrap gap-1">
-                            {PLAYBACK_SPEEDS.map((sp) => (
-                              <button
-                                key={sp}
-                                type="button"
-                                onClick={() => handleChangeSpeed(sp)}
-                                className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                                  playbackRate === sp
-                                    ? 'bg-[#E50914] text-white'
-                                    : 'bg-white/10 text-gray-300 hover:bg-white/20'
-                                }`}
-                              >
-                                {sp}x
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {isDriveLink && driveFileId && driveStage !== 'transcoded' && (
-                          <button
-                            type="button"
-                            onClick={handleSwitchToTranscodedMp4}
-                            className="w-full py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white border border-white/10 cursor-pointer"
-                          >
-                            Switch to Phone MP4 Stream
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                    );
+                  })}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
-            {/* Playback Error Overlay (MovieKart App Error — NEVER Drive iframe) */}
-            {playbackError && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/92 p-5 text-center space-y-3">
-                <AlertCircle className="w-10 h-10 text-[#E50914]" />
-                <p className="text-sm sm:text-base font-extrabold text-white max-w-md">
-                  {playbackError}
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {/* FOREGROUND LEFT OVERLAY: [❤️ Liked small] [Share small] */}
+            <div className="absolute left-2 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleLike}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-extrabold border backdrop-blur-sm transition-colors cursor-pointer ${
+                  isLiked
+                    ? 'bg-[#E50914]/90 text-white border-[#E50914]'
+                    : 'bg-black/70 hover:bg-black/90 text-white border-white/15'
+                }`}
+              >
+                <Heart className={`w-3 h-3 ${isLiked ? 'fill-white text-white' : 'text-[#E50914]'}`} />
+                <span>{isLiked ? 'Liked' : 'Like'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleShareItem()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/70 hover:bg-black/90 text-white text-[10px] font-bold border border-white/15 backdrop-blur-sm transition-colors cursor-pointer"
+              >
+                <Share2 className="w-3 h-3 text-red-400" />
+                <span>Share</span>
+              </button>
+            </div>
+
+            {/* FOREGROUND BOTTOM BAR: Thin progress bar, Small time, Small volume, Small fullscreen */}
+            <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black via-black/90 to-transparent px-2.5 sm:px-3.5 pb-1.5 pt-4 space-y-1">
+              {/* Thin Progress Bar */}
+              <div className="relative w-full h-1 rounded-full bg-white/25 overflow-hidden">
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#E50914] rounded-full transition-all duration-300"
+                  style={{ width: `${progressPercent}%` }}
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={totalDurationSec}
+                  step={1}
+                  value={elapsedSec}
+                  onChange={(e) => setElapsedSec(Number(e.target.value))}
+                  aria-label="Progress"
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                />
+              </div>
+
+              {/* Small Time + Small Volume + Small Fullscreen */}
+              <div className="flex items-center justify-between gap-2 text-white">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleReload}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer"
+                    onClick={() => setIsPlayingUi((p) => !p)}
+                    aria-label={isPlayingUi ? 'Pause timer' : 'Play timer'}
+                    className="p-1 rounded hover:bg-white/15 cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Retry</span>
+                    {isPlayingUi ? (
+                      <Pause className="w-3.5 h-3.5 fill-white" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-white" />
+                    )}
                   </button>
-                  {safeOriginalExternalUrl && (
-                    <a
-                      href={safeOriginalExternalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 cursor-pointer"
+                  <span className="text-[10px] font-semibold tabular-nums text-gray-200">
+                    {formatTime(elapsedSec)} / {formatTime(totalDurationSec)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsMuted((m) => !m)}
+                      aria-label={isMuted ? 'Unmute' : 'Mute'}
+                      className="p-1 rounded hover:bg-white/15 cursor-pointer"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open Original Link</span>
-                    </a>
-                  )}
-                  {safeDownloadUrl && (
-                    <a
-                      href={safeDownloadUrl}
-                      download
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold cursor-pointer"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>Download</span>
-                    </a>
-                  )}
+                      {isMuted || volume === 0 ? (
+                        <VolumeX className="w-3.5 h-3.5 text-red-400" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setVolume(val);
+                        setIsMuted(val === 0);
+                      }}
+                      aria-label="Volume"
+                      className="w-12 accent-[#E50914] h-1 cursor-pointer"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFullscreen()}
+                    aria-label={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+                    title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+                    className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                 </div>
               </div>
-            )}
-
-            {/* Music Video Auto-Next Banner */}
-            {hasEnded && isMusicVideo && nextUpMusicVideos.length > 0 && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 p-5 text-center space-y-3">
-                <p className="text-xs font-bold uppercase tracking-wider text-red-400">
-                  Up Next {autoPlayCountdown !== null ? `in ${autoPlayCountdown}s` : ''}
-                </p>
-                <p className="text-base font-extrabold text-white">{nextUpMusicVideos[0].title}</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAutoPlayCountdown(null);
-                    setHasEnded(false);
-                    playMusicVideo(nextUpMusicVideos[0]);
-                  }}
-                  className="px-5 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer"
-                >
-                  Play Now
-                </button>
-              </div>
-            )}
-          </div>
+            </div>
+          </>
         )}
       </div>
 
-      {/* 3. Buttons under player - 2 rows:
-           Row 1: [↗ Open Original Link] [⬇ Download - red]
-           Row 2: [⬇ Save Offline] [↻ Reload] */}
+      {/* BELOW PLAYER BUTTONS: [Open Original Link] [Download] [Save Offline] [Reload] */}
       {!requiresSubscription && (
-        <div className="w-full bg-[#0c0c12] border-y border-white/10 px-3 sm:px-5 py-3">
+        <div className="w-full bg-[#0c0c12] border-y border-white/10 px-3 sm:px-5 py-2.5">
           <div className="max-w-5xl mx-auto space-y-2">
-            {/* Row 1 */}
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {safeOriginalExternalUrl ? (
                 <a
                   href={safeOriginalExternalUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Open Original Link</span>
                 </a>
               ) : (
-                <span className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 text-gray-500 text-xs font-bold border border-white/10">
+                <span className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/5 text-gray-500 text-xs font-bold border border-white/10">
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Open Original Link</span>
                 </span>
@@ -1379,21 +817,18 @@ export const VideoPlayerModal: React.FC = () => {
                   download
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-md shadow-red-600/25 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white text-xs font-extrabold shadow-md shadow-red-600/25 transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Download</span>
                 </a>
               ) : (
-                <span className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#E50914]/40 text-white/60 text-xs font-extrabold">
+                <span className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#E50914]/40 text-white/60 text-xs font-extrabold">
                   <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Download</span>
                 </span>
               )}
-            </div>
 
-            {/* Row 2 */}
-            <div className="grid grid-cols-2 gap-2">
               {!isDownloaded && !isYouTube && !item.isTrailer && !item.isPremiere ? (
                 <button
                   type="button"
@@ -1407,13 +842,13 @@ export const VideoPlayerModal: React.FC = () => {
                       fileSizeMb: item.fileSizeMb
                     })
                   }
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Save Offline</span>
                 </button>
               ) : (
-                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-emerald-600/20 text-emerald-300 text-xs font-bold border border-emerald-500/30">
+                <div className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-600/20 text-emerald-300 text-xs font-bold border border-emerald-500/30">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{isDownloaded ? 'Saved Offline' : 'Offline Ready'}</span>
                 </div>
@@ -1422,26 +857,20 @@ export const VideoPlayerModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleReload}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-gray-100 text-xs font-bold border border-white/15 transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-gray-100 text-xs font-bold border border-white/15 transition-colors cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                 <span>Reload</span>
               </button>
             </div>
 
-            {/* Optional Backup / VJ Switcher when available */}
             {(hasBackupLink || (item.vjTracks && item.vjTracks.length > 1)) && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 {hasBackupLink && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setUsingBackupLink((prev) => !prev);
-                      setPlaybackError('');
-                      setDriveStage('uc_direct');
-                      setNonDriveStage('direct');
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                    onClick={() => setUsingBackupLink((prev) => !prev)}
+                    className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
                   >
                     {usingBackupLink ? 'Use Main Link' : 'Try Backup'}
                   </button>
@@ -1454,7 +883,7 @@ export const VideoPlayerModal: React.FC = () => {
                       const tr = item.vjTracks?.find((t) => t.id === e.target.value) || null;
                       setActiveVJTrack(tr);
                     }}
-                    className="bg-[#14141d] text-xs font-semibold text-red-400 border border-white/15 rounded-lg px-2.5 py-1.5 focus:outline-none"
+                    className="bg-[#14141d] text-xs font-semibold text-red-400 border border-white/15 rounded-lg px-2.5 py-1 focus:outline-none"
                   >
                     {item.vjTracks.map((tr) => (
                       <option key={tr.id} value={tr.id}>
@@ -1469,7 +898,7 @@ export const VideoPlayerModal: React.FC = () => {
         </div>
       )}
 
-      {/* 4. Below buttons: Left poster, Right Title + (Year • 720p • VJ Name) + Description 3-4 lines */}
+      {/* BELOW: Poster + Title + Year • 720p • VJ + Description + Next Up / Related */}
       <div className="w-full bg-[#070709] px-3 sm:px-5 py-4 space-y-5 max-w-5xl mx-auto pb-10">
         {isMusicVideo ? (
           <div className="space-y-4">
@@ -1510,22 +939,22 @@ export const VideoPlayerModal: React.FC = () => {
                   type="button"
                   onClick={() => void toggleLikeMusicVideo(item.musicVideoId || item.id)}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold border cursor-pointer ${
-                    isMusicLiked
+                    isLiked
                       ? 'bg-[#E50914] text-white border-[#E50914]'
                       : 'bg-[#14141d] hover:bg-white/10 text-white border-white/15'
                   }`}
                 >
                   <Heart
-                    className={`w-4 h-4 ${isMusicLiked ? 'fill-white text-white' : 'text-[#E50914]'}`}
+                    className={`w-4 h-4 ${isLiked ? 'fill-white text-white' : 'text-[#E50914]'}`}
                   />
                   <span>
-                    {isMusicLiked ? 'Liked' : 'Like'} ({currentMusicLikesCount.toLocaleString()})
+                    {isLiked ? 'Liked' : 'Like'} ({currentMusicLikesCount.toLocaleString()})
                   </span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => void handleShareMusicVideo()}
+                  onClick={() => void handleShareItem()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14141d] hover:bg-white/10 text-white border border-white/15 text-xs font-bold cursor-pointer"
                 >
                   <Share2 className="w-4 h-4 text-red-400" />
@@ -1545,11 +974,7 @@ export const VideoPlayerModal: React.FC = () => {
                     <button
                       key={song.id}
                       type="button"
-                      onClick={() => {
-                        setAutoPlayCountdown(null);
-                        setHasEnded(false);
-                        playMusicVideo(song);
-                      }}
+                      onClick={() => playMusicVideo(song)}
                       className="w-full flex items-center gap-3 p-2 rounded-xl bg-[#121219] hover:bg-[#1a1a25] border border-white/5 hover:border-white/20 text-left cursor-pointer"
                     >
                       <img
@@ -1632,15 +1057,14 @@ export const VideoPlayerModal: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setHasEnded(false);
+                  onClick={() =>
                     playEpisode(
                       nextEpisodeInfo.show,
                       nextEpisodeInfo.seasonNumber,
                       nextEpisodeInfo.episode,
                       activeVJTrack?.id
-                    );
-                  }}
+                    )
+                  }
                   className="w-full flex items-center gap-3 p-2.5 rounded-2xl bg-[#121219] hover:bg-[#1a1a25] border border-white/10 hover:border-[#E50914]/50 text-left cursor-pointer"
                 >
                   <img
@@ -1676,10 +1100,7 @@ export const VideoPlayerModal: React.FC = () => {
                     <button
                       key={rel.id}
                       type="button"
-                      onClick={() => {
-                        setHasEnded(false);
-                        playMovie(rel);
-                      }}
+                      onClick={() => playMovie(rel)}
                       className="group rounded-xl overflow-hidden bg-[#121219] border border-white/10 hover:border-[#E50914]/60 text-left cursor-pointer"
                     >
                       <div className="relative aspect-[2/3] bg-black overflow-hidden">
