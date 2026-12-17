@@ -67,7 +67,11 @@ import {
   MusicCategory,
   MUSIC_VIDEO_CATEGORIES,
   Premiere,
-  PremiereStatusMode
+  PremiereStatusMode,
+  ShowOnTarget,
+  HomeSectionName,
+  SHOW_ON_OPTIONS,
+  HOME_SECTION_OPTIONS
 } from '../types';
 
 function formatRealError(err: unknown): string {
@@ -687,6 +691,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     isTrending: false,
     isFeatured: true,
     isUgandanExclusive: false,
+    showOn: 'Movies' as ShowOnTarget,
+    section: 'Trending' as HomeSectionName,
+    showInBanner: false,
+    upcomingDate: '',
     vjName: 'VJ Junior',
     vjLanguage: 'Luganda'
   };
@@ -711,7 +719,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     backupVideoUrl: '',
     trailerUrl: '',
     duration: '42m',
-    synopsis: ''
+    synopsis: '',
+    showOn: 'TV Shows' as ShowOnTarget,
+    section: 'Hollywood Series' as HomeSectionName,
+    showInBanner: false,
+    upcomingDate: '',
   };
 
   const [tvShowForm, setTvShowForm] = useState(emptyTvShowForm);
@@ -1283,6 +1295,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     setIsAddMovieModalOpen(true);
   };
 
+  const countBannerItemsExcluding = (excludeId?: string) => {
+    const movieBannerCount = movies.filter(
+      (m) => m.id !== excludeId && Boolean(m.showInBanner)
+    ).length;
+    const tvBannerCount = tvShows.filter(
+      (s) => s.id !== excludeId && Boolean(s.showInBanner)
+    ).length;
+    return movieBannerCount + tvBannerCount;
+  };
+
   const handleOpenAddTVShow = (prefillShow?: TVShow) => {
     setEditingTVShow(null);
     setEditingEpisodeKey('__new__');
@@ -1298,7 +1320,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         seasonNumber: prefillShow.seasons.length || 1,
         episodeNumber: (lastSeason?.episodes.length || 0) + 1,
         trailerUrl: prefillShow.trailerUrl || '',
-        synopsis: prefillShow.description || prefillShow.synopsis || ''
+        synopsis: prefillShow.description || prefillShow.synopsis || '',
+        showOn: prefillShow.showOn || 'TV Shows',
+        section: prefillShow.section || (prefillShow.isTrending ? 'Trending' : 'Hollywood Series'),
+        showInBanner: Boolean(prefillShow.showInBanner),
+        upcomingDate: prefillShow.upcomingDate || '',
       });
     } else {
       setTvShowForm(emptyTvShowForm);
@@ -1339,7 +1365,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       backupVideoUrl: targetEp?.backupVideoUrl || '',
       trailerUrl: show.trailerUrl || '',
       duration: targetEp?.duration || '42m',
-      synopsis: targetEp?.synopsis || show.description || show.synopsis || ''
+      synopsis: targetEp?.synopsis || show.description || show.synopsis || '',
+      showOn: show.showOn || 'TV Shows',
+      section: show.section || (show.isTrending ? 'Trending' : 'Hollywood Series'),
+      showInBanner: Boolean(show.showInBanner),
+      upcomingDate: show.upcomingDate || '',
     });
     setIsAddTVShowModalOpen(true);
   };
@@ -1390,6 +1420,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       isTrending: !!movie.isTrending,
       isFeatured: !!movie.isFeatured,
       isUgandanExclusive: !!movie.isUgandanExclusive,
+      showOn: movie.showOn || 'Movies',
+      section: movie.section || (movie.isTrending ? 'Trending' : 'Hollywood Movies'),
+      showInBanner: Boolean(movie.showInBanner),
+      upcomingDate: movie.upcomingDate || '',
       vjName: movie.vjTracks?.[0]?.name || 'VJ Junior',
       vjLanguage: movie.vjTracks?.[0]?.language || 'Luganda'
     });
@@ -1755,9 +1789,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         backupVideoUrl: movieForm.backupVideoUrl.trim(),
         trailerUrl: movieForm.trailerUrl.trim(),
         fileSizeMb: Number(movieForm.fileSizeMb || 450),
-        isTrending: movieForm.isTrending,
-        isFeatured: movieForm.isFeatured,
+        isTrending: movieForm.isTrending || movieForm.section === 'Trending',
+        isFeatured: movieForm.isFeatured || movieForm.showInBanner,
         isUgandanExclusive: movieForm.isUgandanExclusive,
+        showOn: movieForm.showOn,
+        section: movieForm.section,
+        showInBanner: movieForm.showInBanner,
+        upcomingDate: movieForm.upcomingDate.trim(),
         vjTracks: [vjTrack]
       };
 
@@ -1893,6 +1931,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           description: tvShowForm.synopsis.trim() || editingTVShow.description || editingTVShow.synopsis,
           synopsis: tvShowForm.synopsis.trim() || editingTVShow.synopsis || '',
           trailerUrl: tvShowForm.trailerUrl.trim(),
+          showOn: tvShowForm.showOn,
+          section: tvShowForm.section,
+          showInBanner: tvShowForm.showInBanner,
+          upcomingDate: tvShowForm.upcomingDate.trim(),
+          isTrending: tvShowForm.section === 'Trending' || editingTVShow.isTrending,
+          isFeatured: tvShowForm.showInBanner || editingTVShow.isFeatured,
           seasons: cleanedSeasons
         });
       } else {
@@ -1900,6 +1944,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           showTitle: tvShowForm.title.trim(),
           posterUrl: tvShowForm.poster.trim(),
           year: Number(tvShowForm.year) || new Date().getFullYear(),
+          showOn: tvShowForm.showOn,
+          section: tvShowForm.section,
+          showInBanner: tvShowForm.showInBanner,
+          upcomingDate: tvShowForm.upcomingDate.trim(),
           seasonNumber: Number(tvShowForm.seasonNumber),
           episodeNumber: Number(tvShowForm.episodeNumber),
           episodeTitle: tvShowForm.episodeTitle.trim(),
@@ -4379,6 +4427,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   />
                 </div>
 
+                {/* Display Placement: Show on, Choose Section, Upcoming Date & Show in Big Banner (Max 5) */}
+                <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-gray-300 font-semibold mb-1">Show on</label>
+                      <select
+                        value={tvShowForm.showOn}
+                        onChange={(e) =>
+                          setTvShowForm({ ...tvShowForm, showOn: e.target.value as ShowOnTarget })
+                        }
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                      >
+                        {SHOW_ON_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-gray-300 font-semibold mb-1">Choose Section</label>
+                      <select
+                        value={tvShowForm.section}
+                        onChange={(e) =>
+                          setTvShowForm({
+                            ...tvShowForm,
+                            section: e.target.value as HomeSectionName,
+                          })
+                        }
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                      >
+                        {HOME_SECTION_OPTIONS.map((sec) => (
+                          <option key={sec} value={sec}>
+                            {sec}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {(tvShowForm.section === 'Upcoming' || tvShowForm.section === 'Coming Soon') && (
+                    <div>
+                      <label className="block text-gray-300 font-semibold mb-1">
+                        Release Date (for Upcoming / Coming Soon)
+                      </label>
+                      <input
+                        type="text"
+                        value={tvShowForm.upcomingDate}
+                        onChange={(e) =>
+                          setTvShowForm({ ...tvShowForm, upcomingDate: e.target.value })
+                        }
+                        placeholder="e.g. Dec 24 or Jan 2027"
+                        className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                      />
+                    </div>
+                  )}
+
+                  {(() => {
+                    const otherBannerCount = countBannerItemsExcluding(editingTVShow?.id);
+                    const totalUsed = otherBannerCount + (tvShowForm.showInBanner ? 1 : 0);
+                    return (
+                      <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer">
+                        <span className="flex items-center gap-2 text-gray-200 font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={tvShowForm.showInBanner}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked;
+                              if (nextChecked && otherBannerCount >= 5) {
+                                showToast('Maximum 5 titles allowed in Big Banner. Uncheck one first.');
+                                return;
+                              }
+                              setTvShowForm({ ...tvShowForm, showInBanner: nextChecked });
+                            }}
+                            className="rounded accent-[#E50914]"
+                          />
+                          <span>Show in Big Banner</span>
+                        </span>
+                        <span className="text-[11px] text-gray-400 tabular-nums">
+                          {totalUsed} / 5 max
+                        </span>
+                      </label>
+                    );
+                  })()}
+                </div>
+
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
                   <button
                     type="button"
@@ -4664,6 +4798,89 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
                   />
                 </div>
+              </div>
+
+              {/* Placement: Show on, Choose Section, Upcoming Date & Show in Big Banner (Max 5) */}
+              <div className="rounded-2xl bg-[#181822] border border-white/10 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Show on</label>
+                    <select
+                      value={movieForm.showOn}
+                      onChange={(e) =>
+                        setMovieForm({ ...movieForm, showOn: e.target.value as ShowOnTarget })
+                      }
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    >
+                      {SHOW_ON_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Choose Section</label>
+                    <select
+                      value={movieForm.section}
+                      onChange={(e) =>
+                        setMovieForm({ ...movieForm, section: e.target.value as HomeSectionName })
+                      }
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    >
+                      {HOME_SECTION_OPTIONS.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {(movieForm.section === 'Upcoming' || movieForm.section === 'Coming Soon') && (
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Release Date (for Upcoming / Coming Soon)
+                    </label>
+                    <input
+                      type="text"
+                      value={movieForm.upcomingDate}
+                      onChange={(e) =>
+                        setMovieForm({ ...movieForm, upcomingDate: e.target.value })
+                      }
+                      placeholder="e.g. Dec 24 or Jan 2027"
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                )}
+
+                {(() => {
+                  const otherBannerCount = countBannerItemsExcluding(editingMovie?.id);
+                  const totalUsed = otherBannerCount + (movieForm.showInBanner ? 1 : 0);
+                  return (
+                    <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer">
+                      <span className="flex items-center gap-2 text-gray-200 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={movieForm.showInBanner}
+                          onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            if (nextChecked && otherBannerCount >= 5) {
+                              showToast('Maximum 5 titles allowed in Big Banner. Uncheck one first.');
+                              return;
+                            }
+                            setMovieForm({ ...movieForm, showInBanner: nextChecked });
+                          }}
+                          className="rounded accent-[#E50914]"
+                        />
+                        <span>Show in Big Banner</span>
+                      </span>
+                      <span className="text-[11px] text-gray-400 tabular-nums">
+                        {totalUsed} / 5 max
+                      </span>
+                    </label>
+                  );
+                })()}
               </div>
 
               {/* Optional Genre, VJ, Trailer & Flags */}
@@ -5178,6 +5395,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   placeholder="Brief show or episode description..."
                   className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
                 />
+              </div>
+
+              {/* Placement: Show on, Choose Section, Upcoming Date & Show in Big Banner (Max 5) */}
+              <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Show on</label>
+                    <select
+                      value={tvShowForm.showOn}
+                      onChange={(e) =>
+                        setTvShowForm({ ...tvShowForm, showOn: e.target.value as ShowOnTarget })
+                      }
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    >
+                      {SHOW_ON_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Choose Section</label>
+                    <select
+                      value={tvShowForm.section}
+                      onChange={(e) =>
+                        setTvShowForm({
+                          ...tvShowForm,
+                          section: e.target.value as HomeSectionName,
+                        })
+                      }
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    >
+                      {HOME_SECTION_OPTIONS.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {(tvShowForm.section === 'Upcoming' || tvShowForm.section === 'Coming Soon') && (
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">
+                      Release Date (for Upcoming / Coming Soon)
+                    </label>
+                    <input
+                      type="text"
+                      value={tvShowForm.upcomingDate}
+                      onChange={(e) =>
+                        setTvShowForm({ ...tvShowForm, upcomingDate: e.target.value })
+                      }
+                      placeholder="e.g. Dec 24 or Jan 2027"
+                      className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
+                    />
+                  </div>
+                )}
+
+                {(() => {
+                  const otherBannerCount = countBannerItemsExcluding(editingTVShow?.id);
+                  const totalUsed = otherBannerCount + (tvShowForm.showInBanner ? 1 : 0);
+                  return (
+                    <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer">
+                      <span className="flex items-center gap-2 text-gray-200 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={tvShowForm.showInBanner}
+                          onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            if (nextChecked && otherBannerCount >= 5) {
+                              showToast('Maximum 5 titles allowed in Big Banner. Uncheck one first.');
+                              return;
+                            }
+                            setTvShowForm({ ...tvShowForm, showInBanner: nextChecked });
+                          }}
+                          className="rounded accent-[#E50914]"
+                        />
+                        <span>Show in Big Banner</span>
+                      </span>
+                      <span className="text-[11px] text-gray-400 tabular-nums">
+                        {totalUsed} / 5 max
+                      </span>
+                    </label>
+                  );
+                })()}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">

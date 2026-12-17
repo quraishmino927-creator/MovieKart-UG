@@ -75,9 +75,23 @@ import {
   MusicCategory,
   MUSIC_VIDEO_CATEGORIES,
   Premiere,
-  PremiereStatusMode
+  PremiereStatusMode,
+  ShowOnTarget,
+  HomeSectionName,
+  SHOW_ON_OPTIONS,
+  HOME_SECTION_OPTIONS
 } from '../types';
 import { resolvePremiereStatus } from '../lib/premieres';
+
+function normalizeShowOn(val: unknown): ShowOnTarget | undefined {
+  if (typeof val !== 'string') return undefined;
+  return (SHOW_ON_OPTIONS as readonly string[]).includes(val) ? (val as ShowOnTarget) : undefined;
+}
+
+function normalizeHomeSection(val: unknown): HomeSectionName | undefined {
+  if (typeof val !== 'string') return undefined;
+  return (HOME_SECTION_OPTIONS as readonly string[]).includes(val) ? (val as HomeSectionName) : undefined;
+}
 
 function formatFirebaseError(error: unknown): string {
   if (error && typeof error === 'object') {
@@ -105,6 +119,7 @@ interface MovieContextType {
   premieres: Premiere[];
   premieresLoading: boolean;
   remindedPremiereIds: string[];
+  remindedMediaIds: string[];
   liveChannels: LiveTVChannel[];
   activeLiveChannel: LiveTVChannel | null;
   users: UserAccount[];
@@ -199,6 +214,8 @@ interface MovieContextType {
   playPremiere: (premiere: Premiere) => void;
   togglePremiereReminder: (premiereId: string) => Promise<void>;
   isPremiereReminded: (premiereId: string) => boolean;
+  toggleMediaReminder: (mediaId: string, title?: string) => void;
+  isMediaReminded: (mediaId: string) => boolean;
   closePlayer: () => void;
 
   // Details
@@ -313,6 +330,10 @@ interface MovieContextType {
     year?: number;
     description?: string;
     trailerUrl?: string;
+    showOn?: ShowOnTarget;
+    section?: HomeSectionName;
+    showInBanner?: boolean;
+    upcomingDate?: string;
     seasonNumber: number;
     episodeNumber: number;
     episodeTitle: string;
@@ -368,6 +389,7 @@ const STORAGE_KEYS = {
   ADMIN_EMAIL: 'moviekart_ug_admin_email',
   LIKED_MUSIC_VIDEOS: 'moviekart_ug_liked_music_videos',
   PREMIERE_REMINDERS: 'moviekart_ug_premiere_reminders',
+  MEDIA_REMINDERS: 'moviekart_ug_media_reminders',
 };
 
 function parseTimestampMs(val: unknown): number {
@@ -427,6 +449,15 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [remindedPremiereIds, setRemindedPremiereIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.PREMIERE_REMINDERS);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [remindedMediaIds, setRemindedMediaIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.MEDIA_REMINDERS);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -973,6 +1004,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             isTrending: Boolean(data.isTrending),
             isFeatured: Boolean(data.isFeatured),
             isUgandanExclusive: Boolean(data.isUgandanExclusive),
+            showOn: normalizeShowOn(data.showOn),
+            section: normalizeHomeSection(data.section),
+            showInBanner: Boolean(data.showInBanner),
+            upcomingDate: typeof data.upcomingDate === 'string' ? data.upcomingDate.trim() : undefined,
             vjName: rawVjName || loadedVjTracks[0]?.name || '',
             vjTracks: loadedVjTracks,
             viewsCount: realViewsCount,
@@ -1055,6 +1090,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             isTrending: Boolean(data.isTrending),
             isFeatured: Boolean(data.isFeatured),
             isUgandanExclusive: Boolean(data.isUgandanExclusive),
+            showOn: normalizeShowOn(data.showOn),
+            section: normalizeHomeSection(data.section),
+            showInBanner: Boolean(data.showInBanner),
+            upcomingDate: typeof data.upcomingDate === 'string' ? data.upcomingDate.trim() : undefined,
             vjTracks: Array.isArray(data.vjTracks) ? (data.vjTracks as VJTrack[]) : [],
             seasons: Array.isArray(data.seasons)
               ? (data.seasons as TVShow['seasons']).map((sn) => ({
@@ -1114,10 +1153,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               : [],
             trailerUrl: trailerUrl || undefined,
             viewsCount: realViewsCount,
+            createdAt: parseTimestampMs(data.createdAt),
             createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
             createdByEmail: typeof data.createdByEmail === 'string' ? data.createdByEmail : undefined,
           };
         });
+        loadedShows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         setTvShows(loadedShows);
         setSelectedShowForDetails((prev) => {
           if (!prev) return null;
@@ -2486,6 +2527,26 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
+  const isMediaReminded = (mediaId: string) => remindedMediaIds.includes(mediaId);
+
+  const toggleMediaReminder = (mediaId: string, title?: string) => {
+    const alreadyReminded = remindedMediaIds.includes(mediaId);
+    const nextIds = alreadyReminded
+      ? remindedMediaIds.filter((id) => id !== mediaId)
+      : Array.from(new Set([...remindedMediaIds, mediaId]));
+
+    setRemindedMediaIds(nextIds);
+    try {
+      localStorage.setItem(STORAGE_KEYS.MEDIA_REMINDERS, JSON.stringify(nextIds));
+    } catch {}
+
+    showToast(
+      alreadyReminded
+        ? `Removed reminder${title ? ` for "${title}"` : ''}.`
+        : `Reminder set${title ? ` for "${title}"` : ''}!`
+    );
+  };
+
   const resumeContinueWatching = (item: ContinueWatchingItem) => {
     if (!ensureTrialAllowsPlayback()) return;
     if (offlineMode) {
@@ -3187,9 +3248,13 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       director: movieData.director || '',
       cast: movieData.cast || [],
       fileSizeMb: Number(movieData.fileSizeMb) || 450,
-      isTrending: Boolean(movieData.isTrending),
-      isFeatured: Boolean(movieData.isFeatured),
+      isTrending: Boolean(movieData.isTrending || movieData.section === 'Trending'),
+      isFeatured: Boolean(movieData.isFeatured || movieData.showInBanner),
       isUgandanExclusive: Boolean(movieData.isUgandanExclusive),
+      showOn: normalizeShowOn(movieData.showOn) || 'Movies',
+      section: normalizeHomeSection(movieData.section) || (movieData.isTrending ? 'Trending' : 'Trending'),
+      showInBanner: Boolean(movieData.showInBanner),
+      upcomingDate: (movieData.upcomingDate || '').trim(),
       vjName: vjTracks[0]?.name || '',
       vjTracks,
       viewsCount: 0,
@@ -3275,9 +3340,13 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         director: updatedMovie.director,
         cast: updatedMovie.cast,
         fileSizeMb: Number(updatedMovie.fileSizeMb) || 450,
-        isTrending: Boolean(updatedMovie.isTrending),
-        isFeatured: Boolean(updatedMovie.isFeatured),
+        isTrending: Boolean(updatedMovie.isTrending || updatedMovie.section === 'Trending'),
+        isFeatured: Boolean(updatedMovie.isFeatured || updatedMovie.showInBanner),
         isUgandanExclusive: Boolean(updatedMovie.isUgandanExclusive),
+        showOn: normalizeShowOn(updatedMovie.showOn) || 'Movies',
+        section: normalizeHomeSection(updatedMovie.section) || 'Trending',
+        showInBanner: Boolean(updatedMovie.showInBanner),
+        upcomingDate: (updatedMovie.upcomingDate || '').trim(),
         vjName: updatedMovie.vjTracks?.[0]?.name || updatedMovie.vjName || '',
         vjTracks: updatedMovie.vjTracks || [],
       });
@@ -3612,6 +3681,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     year?: number;
     description?: string;
     trailerUrl?: string;
+    showOn?: ShowOnTarget;
+    section?: HomeSectionName;
+    showInBanner?: boolean;
+    upcomingDate?: string;
     seasonNumber: number;
     episodeNumber: number;
     episodeTitle: string;
@@ -3735,6 +3808,19 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (params.trailerUrl !== undefined && params.trailerUrl.trim()) {
           updatePayload.trailerUrl = params.trailerUrl.trim();
         }
+        if (params.showOn) {
+          updatePayload.showOn = params.showOn;
+        }
+        if (params.section) {
+          updatePayload.section = params.section;
+          updatePayload.isTrending = params.section === 'Trending';
+        }
+        if (params.showInBanner !== undefined) {
+          updatePayload.showInBanner = Boolean(params.showInBanner);
+        }
+        if (params.upcomingDate !== undefined) {
+          updatePayload.upcomingDate = params.upcomingDate.trim();
+        }
         await updateDoc(doc(targetDb, 'tvshows', existingShow.id), updatePayload);
         showToast(`Saved Season ${params.seasonNumber} Ep ${params.episodeNumber} to "${existingShow.title}"`);
       } else {
@@ -3758,8 +3844,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           synopsis: showSummary,
           creator: 'MovieKart UG',
           cast: [],
-          isTrending: true,
-          isFeatured: true,
+          isTrending: params.section ? params.section === 'Trending' : true,
+          isFeatured: Boolean(params.showInBanner),
+          showOn: params.showOn || 'TV Shows',
+          section: params.section || 'Hollywood Series',
+          showInBanner: Boolean(params.showInBanner),
+          upcomingDate: (params.upcomingDate || '').trim(),
           vjTracks: [
             {
               id: 'vj_jun',
@@ -3827,6 +3917,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         synopsis: cleanDesc,
         year: Number(updatedShow.year) || new Date().getFullYear(),
         trailerUrl: (updatedShow.trailerUrl || '').trim(),
+        showOn: normalizeShowOn(updatedShow.showOn) || 'TV Shows',
+        section: normalizeHomeSection(updatedShow.section) || 'Hollywood Series',
+        showInBanner: Boolean(updatedShow.showInBanner),
+        upcomingDate: (updatedShow.upcomingDate || '').trim(),
+        isTrending: Boolean(updatedShow.isTrending || updatedShow.section === 'Trending'),
+        isFeatured: Boolean(updatedShow.isFeatured || updatedShow.showInBanner),
         seasons: sanitizeSeasonsForFirestore(updatedShow.seasons || [], cleanPoster),
       });
       showToast(`Updated TV Show "${cleanTitle}"`);
@@ -5058,6 +5154,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         premieres,
         premieresLoading,
         remindedPremiereIds,
+        remindedMediaIds,
         liveChannels,
         activeLiveChannel,
         users,
@@ -5115,6 +5212,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         playPremiere,
         togglePremiereReminder,
         isPremiereReminded,
+        toggleMediaReminder,
+        isMediaReminded,
         closePlayer,
         openMovieDetails,
         closeMovieDetails,
