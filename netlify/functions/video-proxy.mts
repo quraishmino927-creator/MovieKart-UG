@@ -836,6 +836,223 @@ function prependFirstChunkStream(
   });
 }
 
+const DRIVE_FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,120}$/;
+
+function decodeDriveEscapedUrl(raw: string): string {
+  return raw
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u003d/gi, '=')
+    .replace(/\\u002f/gi, '/')
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/g, '&')
+    .trim();
+}
+
+function parseFmtStreamMapString(rawMap: string): Map<string, string> {
+  const streams = new Map<string, string>();
+  if (!rawMap) return streams;
+  const entries = rawMap.split(',');
+  for (const entry of entries) {
+    const pipeIdx = entry.indexOf('|');
+    if (pipeIdx <= 0) continue;
+    const itag = entry.slice(0, pipeIdx).trim();
+    const rawUrl = decodeDriveEscapedUrl(entry.slice(pipeIdx + 1));
+    if (itag && /^https?:\/\//i.test(rawUrl)) {
+      streams.set(itag, rawUrl);
+    }
+  }
+  return streams;
+}
+
+function parseUrlEncodedFmtStreamMap(rawMap: string): Map<string, string> {
+  const streams = new Map<string, string>();
+  if (!rawMap) return streams;
+  const entries = rawMap.split(',');
+  for (const entry of entries) {
+    const params = new URLSearchParams(entry);
+    const itag = (params.get('itag') || '').trim();
+    const rawUrl = decodeDriveEscapedUrl(params.get('url') || '');
+    if (itag && /^https?:\/\//i.test(rawUrl)) {
+      streams.set(itag, rawUrl);
+    }
+  }
+  return streams;
+}
+
+function pickBestTranscodedStreamUrl(
+  streams: Map<string, string>,
+  quality: string
+): string | null {
+  const q = quality.toLowerCase();
+  const preferredItags =
+    q === '1080p'
+      ? ['37', '22', '59', '18']
+      : q === '480p'
+        ? ['59', '18', '22', '37']
+        : ['22', '59', '18', '37']; // 720p default
+
+  for (const itag of preferredItags) {
+    const candidate = streams.get(itag);
+    if (candidate) return candidate;
+  }
+  for (const [, candidate] of streams) {
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+async function resolveDriveTranscodedMp4Upstream(params: {
+  fileId: string;
+  quality: string;
+  method: 'GET' | 'HEAD';
+  rangeHeader: string | null;
+  ifRange: string | null;
+  signal: AbortSignal;
+}): Promise<{
+  upstream: Response;
+  finalUrl: string;
+  cookieHeader: string;
+} | { error: string; status: number }> {
+  let cookieHeader = '';
+  let streams = new Map<string, string>();
+  let reasonHint = '';
+
+  const infoEndpoints = [
+    `https://drive.google.com/u/0/get_video_info?docid=${encodeURIComponent(params.fileId)}`,
+    `https://drive.google.com/get_video_info?docid=${encodeURIComponent(params.fileId)}`,
+  ];
+
+  for (const endpoint of infoEndpoints) {
+    try {
+      const infoRes = await fetch(endpoint, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: params.signal,
+        headers: {
+          'User-Agent': DESKTOP_UA,
+          'Accept-Language': 'en-US,en;q=0.9',
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+      });
+      cookieHeader = collectCookieHeader(infoRes, cookieHeader);
+      const text = await infoRes.text();
+      const parsed = new URLSearchParams(text);
+      const fmtMap = parsed.get('fmt_stream_map') || '';
+      const urlFmtMap = parsed.get('url_encoded_fmt_stream_map') || '';
+
+      if (fmtMap) {
+        streams = parseFmtStreamMapString(fmtMap);
+      }
+      if (streams.size === 0 && urlFmtMap) {
+        streams = parseUrlEncodedFmtStreamMap(urlFmtMap);
+      }
+      if (streams.size > 0) break;
+
+      const reason = parsed.get('reason') || '';
+      if (reason) reasonHint = reason;
+    } catch {
+      // Try next endpoint
+    }
+  }
+
+  // Fallback: inspect Drive preview HTML payload server-side for fmt_stream_map
+  if (streams.size === 0) {
+    try {
+      const pageRes = await fetch(
+        `https://drive.google.com/file/d/${encodeURIComponent(params.fileId)}/preview`,
+        {
+          method: 'GET',
+          redirect: 'follow',
+          signal: params.signal,
+          headers: {
+            'User-Agent': DESKTOP_UA,
+            'Accept-Language': 'en-US,en;q=0.9',
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          },
+        }
+      );
+      cookieHeader = collectCookieHeader(pageRes, cookieHeader);
+      const html = await pageRes.text();
+      const fmtJsonMatch =
+        html.match(/\["fmt_stream_map"\s*,\s*"([^"]+)"\]/) ||
+        html.match(/"fmt_stream_map"\s*:\s*"([^"]+)"/);
+      if (fmtJsonMatch?.[1]) {
+        streams = parseFmtStreamMapString(decodeDriveEscapedUrl(fmtJsonMatch[1]));
+      }
+      if (streams.size === 0) {
+        const urlFmtMatch =
+          html.match(/\["url_encoded_fmt_stream_map"\s*,\s*"([^"]+)"\]/) ||
+          html.match(/"url_encoded_fmt_stream_map"\s*:\s*"([^"]+)"/);
+        if (urlFmtMatch?.[1]) {
+          streams = parseUrlEncodedFmtStreamMap(decodeDriveEscapedUrl(urlFmtMatch[1]));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const chosenUrl = pickBestTranscodedStreamUrl(streams, params.quality);
+  if (!chosenUrl) {
+    return {
+      status: 502,
+      error:
+        reasonHint ||
+        'Phone MP4 conversion stream unavailable for this Drive video yet. Use Download or Open Original Link.',
+    };
+  }
+
+  let currentUrl = chosenUrl;
+  let currentMethod = params.method;
+  for (let hop = 0; hop <= MAX_PROXY_REDIRECTS; hop++) {
+    const validated = validateProxyTargetUrl(currentUrl);
+    const streamHeaders: Record<string, string> = {
+      'User-Agent': DESKTOP_UA,
+      Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.5',
+      'Accept-Encoding': 'identity',
+      Referer: 'https://drive.google.com/',
+    };
+    if (cookieHeader) streamHeaders.Cookie = cookieHeader;
+    if (params.rangeHeader) streamHeaders.Range = params.rangeHeader;
+    if (params.ifRange && params.rangeHeader) streamHeaders['If-Range'] = params.ifRange;
+
+    let upstream = await fetch(validated.toString(), {
+      method: currentMethod,
+      redirect: 'manual',
+      signal: params.signal,
+      headers: streamHeaders,
+    });
+    cookieHeader = collectCookieHeader(upstream, cookieHeader);
+
+    if (currentMethod === 'HEAD' && (upstream.status === 403 || upstream.status === 405)) {
+      await upstream.body?.cancel().catch(() => {});
+      currentMethod = 'GET';
+      upstream = await fetch(validated.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: params.signal,
+        headers: { ...streamHeaders, Range: streamHeaders.Range || 'bytes=0-0' },
+      });
+      cookieHeader = collectCookieHeader(upstream, cookieHeader);
+    }
+
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get('location');
+      await upstream.body?.cancel().catch(() => {});
+      if (!location) break;
+      currentUrl = new URL(location, validated).toString();
+      continue;
+    }
+
+    return { upstream, finalUrl: validated.toString(), cookieHeader };
+  }
+
+  return {
+    status: 502,
+    error: 'Too many redirects while loading phone MP4 stream.',
+  };
+}
+
 export default async function handler(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 200, headers: buildCorsHeaders(req) });
@@ -846,22 +1063,31 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   const reqUrl = new URL(req.url);
+  const isDriveTranscode = reqUrl.searchParams.get('driveTranscode') === '1';
+  const transcodeFileId = (reqUrl.searchParams.get('fileId') || '').trim();
+  const transcodeQuality = (reqUrl.searchParams.get('quality') || '720p').trim();
   const targetParam = (reqUrl.searchParams.get('url') || '').trim();
   const isProbe = reqUrl.searchParams.get('probe') === '1';
   const isFastStartCheck = reqUrl.searchParams.get('faststart') === '1';
 
-  if (!targetParam) {
+  if (isDriveTranscode) {
+    if (!DRIVE_FILE_ID_REGEX.test(transcodeFileId)) {
+      return jsonResponse(req, 400, { ok: false, error: 'Invalid Google Drive fileId' });
+    }
+  } else if (!targetParam) {
     return jsonResponse(req, 400, { ok: false, error: 'Missing url parameter' });
   }
 
-  let validatedInitial: URL;
-  try {
-    validatedInitial = validateProxyTargetUrl(targetParam);
-  } catch (err) {
-    return jsonResponse(req, 400, {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Blocked video URL',
-    });
+  let validatedInitial: URL | null = null;
+  if (!isDriveTranscode) {
+    try {
+      validatedInitial = validateProxyTargetUrl(targetParam);
+    } catch (err) {
+      return jsonResponse(req, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Blocked video URL',
+      });
+    }
   }
 
   const upstreamHeaders: Record<string, string> = {
@@ -898,22 +1124,51 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   try {
-    const resolved = await resolveVideoUpstream({
-      initialUrl: validatedInitial.toString(),
-      initialMethod: req.method === 'HEAD' && !isFastStartCheck ? 'HEAD' : 'GET',
-      rangeHeader,
-      ifRange,
-      isFastStartCheck,
-      isProbe,
-      signal: abortController.signal,
-    });
+    let resolved: {
+      upstream: Response;
+      finalUrl: string;
+      cookieHeader: string;
+    };
+
+    if (isDriveTranscode) {
+      const transcodeResult = await resolveDriveTranscodedMp4Upstream({
+        fileId: transcodeFileId,
+        quality: transcodeQuality,
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        rangeHeader,
+        ifRange,
+        signal: abortController.signal,
+      });
+      if ('error' in transcodeResult) {
+        clearTimeout(timeoutTimer);
+        return jsonResponse(req, transcodeResult.status, {
+          ok: false,
+          isTranscodeUnavailable: true,
+          error: transcodeResult.error,
+        });
+      }
+      resolved = transcodeResult;
+    } else {
+      resolved = await resolveVideoUpstream({
+        initialUrl: validatedInitial!.toString(),
+        initialMethod: req.method === 'HEAD' && !isFastStartCheck ? 'HEAD' : 'GET',
+        rangeHeader,
+        ifRange,
+        isFastStartCheck,
+        isProbe,
+        signal: abortController.signal,
+      });
+    }
 
     clearTimeout(timeoutTimer);
 
     const upstream = resolved.upstream;
     const rawCt = upstream.headers.get('content-type') || '';
     const contentType = rawCt.split(';')[0].trim().toLowerCase();
-    const finalUrlStr = resolved.finalUrl || validatedInitial.toString();
+    const finalUrlStr =
+      resolved.finalUrl ||
+      validatedInitial?.toString() ||
+      `https://drive.google.com/uc?export=download&id=${encodeURIComponent(transcodeFileId)}`;
 
     if (upstream.status === 416 && !isProbe && !isFastStartCheck) {
       try {
@@ -1138,11 +1393,12 @@ export default async function handler(req: Request): Promise<Response> {
       return new Response(null, { status: 499, headers: buildCorsHeaders(req) });
     }
     const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const errHost = validatedInitial?.host || 'drive.google.com';
     const message = isTimeout
-      ? `Connection to ${validatedInitial.host} timed out after ${Math.round(UPSTREAM_TIMEOUT_MS / 1000)}s.`
+      ? `Connection to ${errHost} timed out after ${Math.round(UPSTREAM_TIMEOUT_MS / 1000)}s.`
       : err instanceof Error
-        ? `Stream server unreachable (${validatedInitial.host}): ${err.message}`
-        : `Stream server unreachable (${validatedInitial.host}).`;
+        ? `Stream server unreachable (${errHost}): ${err.message}`
+        : `Stream server unreachable (${errHost}).`;
     return jsonResponse(req, isTimeout ? 504 : 502, {
       ok: false,
       error: message,

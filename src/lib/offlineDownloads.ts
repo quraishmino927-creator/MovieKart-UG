@@ -239,6 +239,17 @@ export function buildHttpsVideoProxyUrl(
   return buildVideoProxyUrl(rawUrl, options);
 }
 
+export function buildDriveDirectUcUrl(fileId: string): string {
+  return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId.trim())}`;
+}
+
+export function buildDriveTranscodeProxyUrl(
+  fileId: string,
+  quality: '480p' | '720p' | '1080p' = '720p'
+): string {
+  return `/proxy?driveTranscode=1&fileId=${encodeURIComponent(fileId.trim())}&quality=${encodeURIComponent(quality)}`;
+}
+
 export type VideoHostKind =
   | 'drive'
   | 'r2'

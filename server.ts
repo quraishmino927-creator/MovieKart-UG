@@ -625,19 +625,28 @@ async function startServer() {
 
     try {
       if (req.method !== 'OPTIONS') {
-        const targetUrl = typeof req.query.url === 'string' ? req.query.url : '';
-        if (!targetUrl) {
-          res.status(400).json({ ok: false, error: 'Missing url parameter' });
-          return;
-        }
-        try {
-          await validatePublicVideoUrl(targetUrl, { allowHttp: true });
-        } catch (err) {
-          res.status(400).json({
-            ok: false,
-            error: err instanceof Error ? err.message : 'Blocked video URL',
-          });
-          return;
+        const isDriveTranscode = req.query.driveTranscode === '1';
+        const fileId = typeof req.query.fileId === 'string' ? req.query.fileId.trim() : '';
+        if (isDriveTranscode) {
+          if (!/^[A-Za-z0-9_-]{10,120}$/.test(fileId)) {
+            res.status(400).json({ ok: false, error: 'Invalid fileId parameter' });
+            return;
+          }
+        } else {
+          const targetUrl = typeof req.query.url === 'string' ? req.query.url : '';
+          if (!targetUrl) {
+            res.status(400).json({ ok: false, error: 'Missing url parameter' });
+            return;
+          }
+          try {
+            await validatePublicVideoUrl(targetUrl, { allowHttp: true });
+          } catch (err) {
+            res.status(400).json({
+              ok: false,
+              error: err instanceof Error ? err.message : 'Blocked video URL',
+            });
+            return;
+          }
         }
       }
 
