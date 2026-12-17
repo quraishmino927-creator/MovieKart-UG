@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import { MovieProvider, useMovieContext } from './context/MovieContext';
 import { AuthScreen } from './components/AuthScreen';
 import { Header } from './components/Header';
-import { MovieBoxShowcase } from './components/MovieBoxShowcase';
+import { HeroCarousel } from './components/HeroCarousel';
+import { ContinueWatchingRow } from './components/ContinueWatchingRow';
+import { CategoryBar } from './components/CategoryBar';
+import { MovieGrid } from './components/MovieGrid';
 import { MovieDetailsModal } from './components/MovieDetailsModal';
 import { TVShowDetailsModal } from './components/TVShowDetailsModal';
 import { TVShowsSection } from './components/TVShowsSection';
@@ -20,22 +23,50 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { WhatsAppSupportButton } from './components/WhatsAppSupportButton';
 import { SubscriptionLockedModal } from './components/SubscriptionLockedModal';
 import { WifiOff, Film, Loader2, AlertCircle } from 'lucide-react';
+import { Movie, NAMED_VJS, VJFilter } from './types';
+
+const normalizeLabel = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
+
+function movieMatchesSelectedVJ(movie: Movie, selectedVJ: VJFilter): boolean {
+  if (selectedVJ === 'All VJs') return true;
+
+  const trackNames = (movie.vjTracks || []).map((t) => normalizeLabel(t.name)).filter(Boolean);
+  const explicitVj = movie.vjName ? normalizeLabel(movie.vjName) : '';
+  const searchableText = normalizeLabel(`${movie.title || ''} ${movie.description || ''}`);
+
+  const matchesNamedVJ = (vjLabel: string): boolean => {
+    const target = normalizeLabel(vjLabel);
+    if (trackNames.some((n) => n === target || n.includes(target))) return true;
+    if (explicitVj && (explicitVj === target || explicitVj.includes(target))) return true;
+    if (searchableText.includes(target)) return true;
+    return false;
+  };
+
+  if (selectedVJ === 'Other VJs') {
+    return !NAMED_VJS.some((known) => matchesNamedVJ(known));
+  }
+
+  return matchesNamedVJ(selectedVJ);
+}
 
 const MainContent: React.FC = () => {
   const {
     currentUser,
     contentMode,
     activeTab,
+    selectedGenre,
+    setSelectedGenre,
+    selectedVJ,
+    setSelectedVJ,
     movies,
-    tvShows,
     moviesLoading,
-    tvShowsLoading,
     firestoreError,
     offlineMode,
     toastMessage,
     currentlyPlayingItem
   } = useMovieContext();
 
+  const [filterVJOnly, setFilterVJOnly] = useState(false);
   const [showSubscriptionLockedModal, setShowSubscriptionLockedModal] = useState(false);
 
   // Admin route (/admin): only accessible by typing /admin at the end of the URL
@@ -162,9 +193,37 @@ const MainContent: React.FC = () => {
     );
   }
 
-  const hasMoviesPageItems =
-    movies.some((m) => !m.showOn || m.showOn === 'Movies' || m.showOn === 'Both') ||
-    tvShows.some((s) => s.showOn === 'Movies' || s.showOn === 'Both');
+  // Filtered lists for Movies Home sections (all sourced LIVE from Firestore)
+  const trendingMovies = movies.filter((m) => m.isTrending);
+  const ugandanMovies = movies.filter((m) => m.genre === 'Ugandan Hits' || m.isUgandanExclusive);
+  const actionMovies = movies.filter((m) => m.genre === 'Action');
+  const sciFiMovies = movies.filter((m) => m.genre === 'Sci-Fi');
+  const comedyMovies = movies.filter((m) => m.genre === 'Comedy');
+  const dramaMovies = movies.filter((m) => m.genre === 'Drama');
+  const thrillerMovies = movies.filter((m) => m.genre === 'Thriller');
+
+  // Currently filtered view when a specific genre, VJ toggle, or Browse-by-VJ chip is active
+  const isFilteredView = selectedGenre !== 'All' || filterVJOnly || selectedVJ !== 'All VJs';
+  const activeGenreMovies = movies.filter((m) => {
+    const matchesGenre = selectedGenre === 'All' || m.genre === selectedGenre;
+    const matchesVJToggle = !filterVJOnly || (m.vjTracks && m.vjTracks.length > 0);
+    const matchesSelectedVJ = movieMatchesSelectedVJ(m, selectedVJ);
+    return matchesGenre && matchesVJToggle && matchesSelectedVJ;
+  });
+
+  const filteredTitle =
+    selectedVJ !== 'All VJs' && selectedGenre !== 'All'
+      ? `${selectedVJ} · ${selectedGenre} Films`
+      : selectedVJ !== 'All VJs'
+        ? `${selectedVJ} Movies`
+        : selectedGenre === 'All'
+          ? 'VJ Translated Films'
+          : `${selectedGenre} Films`;
+
+  const filteredEmptyMessage =
+    selectedVJ !== 'All VJs'
+      ? `No movies found for ${selectedVJ} yet. Try selecting All VJs or another VJ.`
+      : 'No movies found in this category.';
 
   return (
     <div className="min-h-screen bg-[#070709] text-gray-100 flex flex-col font-['Plus_Jakarta_Sans'] pb-24">
@@ -194,8 +253,8 @@ const MainContent: React.FC = () => {
               <TVShowsSection />
             ) : (
               /* If Movies mode is active */
-              <div>
-                {moviesLoading && tvShowsLoading ? (
+              <div className="space-y-6">
+                {moviesLoading ? (
                   <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-28 flex flex-col items-center justify-center text-center">
                     <div className="w-16 h-16 rounded-2xl bg-red-600/15 border border-red-500/30 flex items-center justify-center mb-4">
                       <Loader2 className="w-8 h-8 text-red-500 animate-spin" />
@@ -207,7 +266,7 @@ const MainContent: React.FC = () => {
                       Connecting live to Firestore catalog
                     </p>
                   </div>
-                ) : !hasMoviesPageItems && movies.length === 0 ? (
+                ) : movies.length === 0 ? (
                   <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-24 text-center">
                     <div className="p-8 sm:p-12 rounded-3xl bg-[#0e0e14] border border-white/10 shadow-2xl space-y-4">
                       <div className="w-16 h-16 mx-auto rounded-2xl bg-red-600/15 border border-red-500/30 flex items-center justify-center text-red-500">
@@ -228,7 +287,111 @@ const MainContent: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  <MovieBoxShowcase mode="movies" />
+                  <>
+                    {/* Hero Carousel (Live Firestore Featured / Latest) */}
+                    <HeroCarousel />
+
+                    {/* Continue Watching Row */}
+                    <ContinueWatchingRow />
+
+                    {/* Category Navigation Bar */}
+                    <CategoryBar
+                      showSubFilters={true}
+                      filterVJOnly={filterVJOnly}
+                      setFilterVJOnly={setFilterVJOnly}
+                    />
+
+                    {/* When a specific Genre, VJ Translated toggle, or Browse-by-VJ filter is selected */}
+                    {isFilteredView ? (
+                      <div className="py-2">
+                        <MovieGrid
+                          title={filteredTitle}
+                          subtitle={
+                            selectedVJ !== 'All VJs'
+                              ? `Showing ${activeGenreMovies.length} ${activeGenreMovies.length === 1 ? 'movie' : 'movies'} translated by ${selectedVJ}`
+                              : `Discover curated ${selectedGenre.toLowerCase()} cinema with high-definition audio & VJ translation`
+                          }
+                          movies={activeGenreMovies}
+                          emptyMessage={filteredEmptyMessage}
+                          onExploreAll={() => {
+                            setSelectedGenre('All');
+                            setSelectedVJ('All VJs');
+                            setFilterVJOnly(false);
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      /* When "All" is active, show Latest Movies first + non-empty category shelves */
+                      <div className="space-y-8 py-2">
+                        {/* 0. Latest Movies on MovieKart UG (ensures every published movie appears instantly) */}
+                        <MovieGrid
+                          title="🎬 Latest Movies on MovieKart UG"
+                          subtitle="Live catalog updated directly by Admin"
+                          movies={movies}
+                        />
+
+                        {trendingMovies.length > 0 && (
+                          <div className="bg-[#0c0c12] py-4 border-y border-white/5">
+                            <MovieGrid
+                              title="🔥 Trending Movies in Uganda"
+                              subtitle="Most watched titles across Kampala, Jinja, Entebbe, and Mbarara"
+                              movies={trendingMovies}
+                            />
+                          </div>
+                        )}
+
+                        {ugandanMovies.length > 0 && (
+                          <MovieGrid
+                            title="🇺🇬 Ugandan Hits & VJ Translated Cinema"
+                            subtitle="Iconic Luganda commentary and Ugandan blockbusters"
+                            movies={ugandanMovies}
+                          />
+                        )}
+
+                        {actionMovies.length > 0 && (
+                          <MovieGrid
+                            title="⚡ Action & Martial Arts"
+                            subtitle="High adrenaline stunts, tactical squads, and non-stop combat"
+                            movies={actionMovies}
+                          />
+                        )}
+
+                        {sciFiMovies.length > 0 && (
+                          <MovieGrid
+                            title="🚀 Sci-Fi & Cyber Visions"
+                            subtitle="Futuristic dimensions, AI insurgencies, and cosmic quests"
+                            movies={sciFiMovies}
+                          />
+                        )}
+
+                        {comedyMovies.length > 0 && (
+                          <div className="bg-[#0c0c12] py-4 border-y border-white/5">
+                            <MovieGrid
+                              title="😂 Comedy & Stand-Up Specials"
+                              subtitle="Laughs and feel-good adventures"
+                              movies={comedyMovies}
+                            />
+                          </div>
+                        )}
+
+                        {dramaMovies.length > 0 && (
+                          <MovieGrid
+                            title="🎭 Drama & Compelling Stories"
+                            subtitle="Inspirational human sagas and deep emotional storytelling"
+                            movies={dramaMovies}
+                          />
+                        )}
+
+                        {thrillerMovies.length > 0 && (
+                          <MovieGrid
+                            title="🕵️ Thriller & Suspense"
+                            subtitle="Edge-of-your-seat mysteries and high-stakes plots"
+                            movies={thrillerMovies}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

@@ -8,19 +8,6 @@ export type Genre =
   | 'Thriller'
   | 'Animation';
 
-export const SHOW_ON_OPTIONS = ['Movies', 'TV Shows', 'Both'] as const;
-export type ShowOnTarget = (typeof SHOW_ON_OPTIONS)[number];
-
-export const HOME_SECTION_OPTIONS = [
-  'Trending',
-  'Upcoming',
-  'Weekly TOP',
-  'Coming Soon',
-  'Hollywood Movies',
-  'Hollywood Series',
-] as const;
-export type HomeSectionName = (typeof HOME_SECTION_OPTIONS)[number];
-
 export const NAMED_VJS = [
   'VJ Ice P',
   'VJ Emmy',
@@ -195,10 +182,7 @@ export interface Movie {
   isTrending?: boolean;
   isFeatured?: boolean;
   isUgandanExclusive?: boolean;
-  showOn?: ShowOnTarget;
-  section?: HomeSectionName;
   showInBanner?: boolean;
-  upcomingDate?: string;
   vjName?: string;
   vjTracks: VJTrack[];
   viewsCount?: number;
@@ -255,10 +239,6 @@ export interface TVShow {
   isTrending?: boolean;
   isFeatured?: boolean;
   isUgandanExclusive?: boolean;
-  showOn?: ShowOnTarget;
-  section?: HomeSectionName;
-  showInBanner?: boolean;
-  upcomingDate?: string;
   vjTracks: VJTrack[];
   seasonsCount?: number;
   seasons: Season[];
