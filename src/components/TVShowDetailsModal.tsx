@@ -34,7 +34,9 @@ export const TVShowDetailsModal: React.FC = () => {
     getDownloadStatus,
     rateTVShow,
     currentUser,
-    setActiveTab
+    setActiveTab,
+    continueWatchingList,
+    watchHistory
   } = useMovieContext();
 
   const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(1);
@@ -65,9 +67,82 @@ export const TVShowDetailsModal: React.FC = () => {
     ? tracks.find((t) => t.id === selectedVJId)
     : tracks.find((t) => t.isDefault) || tracks[0];
 
-  const handlePlayEp = (episode: Episode) => {
+  // Find last watched episode from Continue Watching or Watch History
+  const allEpisodeIds = new Set(
+    seasons.flatMap((s) => s.episodes.map((ep) => ep.id))
+  );
+  const normalizedTitle = show.title.trim().toLowerCase();
+
+  const lastContinueItem = continueWatchingList.find(
+    (item) =>
+      item.type === 'episode' &&
+      (allEpisodeIds.has(item.itemId) ||
+        (item.showTitle && item.showTitle.trim().toLowerCase() === normalizedTitle))
+  );
+  const lastHistoryItem = !lastContinueItem
+    ? watchHistory.find(
+        (item) =>
+          item.type === 'episode' &&
+          (allEpisodeIds.has(item.itemId) ||
+            (item.showTitle && item.showTitle.trim().toLowerCase() === normalizedTitle))
+      )
+    : undefined;
+
+  const findEpisodeByRef = (
+    itemId?: string,
+    seasonNum?: number,
+    epNum?: number
+  ): { seasonNumber: number; episode: Episode } | null => {
+    for (const s of seasons) {
+      for (const ep of s.episodes) {
+        if (itemId && ep.id === itemId) {
+          return { seasonNumber: s.seasonNumber, episode: ep };
+        }
+        if (
+          seasonNum !== undefined &&
+          epNum !== undefined &&
+          s.seasonNumber === seasonNum &&
+          ep.episodeNumber === epNum
+        ) {
+          return { seasonNumber: s.seasonNumber, episode: ep };
+        }
+      }
+    }
+    return null;
+  };
+
+  const lastWatchedRef = lastContinueItem
+    ? findEpisodeByRef(
+        lastContinueItem.itemId,
+        lastContinueItem.seasonNumber,
+        lastContinueItem.episodeNumber
+      )
+    : lastHistoryItem
+      ? findEpisodeByRef(
+          lastHistoryItem.itemId,
+          lastHistoryItem.seasonNumber,
+          lastHistoryItem.episodeNumber
+        )
+      : null;
+
+  const nextEpisodeRef: { seasonNumber: number; episode: Episode } | null = (() => {
+    if (!lastWatchedRef) return null;
+    const flatEps: { seasonNumber: number; episode: Episode }[] = [];
+    seasons.forEach((s) => {
+      s.episodes.forEach((ep) => {
+        flatEps.push({ seasonNumber: s.seasonNumber, episode: ep });
+      });
+    });
+    const idx = flatEps.findIndex((x) => x.episode.id === lastWatchedRef.episode.id);
+    if (idx >= 0 && idx + 1 < flatEps.length) {
+      return flatEps[idx + 1];
+    }
+    return null;
+  })();
+
+  const handlePlayEp = (episode: Episode, seasonNumOverride?: number) => {
     closeShowDetails();
-    playEpisode(show, currentSeason.seasonNumber, episode, activeTrack?.id);
+    playEpisode(show, seasonNumOverride ?? currentSeason.seasonNumber, episode, activeTrack?.id);
   };
 
   const handleDownloadEpisode = (episode: Episode) => {
@@ -115,8 +190,13 @@ export const TVShowDetailsModal: React.FC = () => {
           <div className="absolute bottom-4 left-4 sm:left-6 right-4">
             <div className="flex flex-wrap items-center gap-2 text-xs mb-1.5">
               <span className="bg-[#E50914] font-bold px-2 py-0.5 rounded text-[11px] uppercase tracking-wide">
-                TV Series · {show.genre}
+                TV Series · {show.englishGenre || show.genre}
               </span>
+              {show.language === 'English Original' && (
+                <span className="bg-white/15 border border-white/25 text-white font-bold px-2 py-0.5 rounded text-[11px]">
+                  English Original
+                </span>
+              )}
               <span className="text-amber-400 font-bold flex items-center gap-1 tabular-nums">
                 <Star className={`w-3.5 h-3.5 ${hasRatings ? 'fill-amber-400 text-amber-400' : 'text-amber-400/70'}`} />
                 {hasRatings ? `${currentRating5.toFixed(1)} / 5 (${ratingsCount})` : 'No ratings yet'}
@@ -158,7 +238,18 @@ export const TVShowDetailsModal: React.FC = () => {
           {/* Action Row: Play + ▶ Trailer (hidden if no trailer link) + Watchlist */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/5">
             <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-              {currentSeason.episodes.length > 0 && (
+              {lastWatchedRef ? (
+                <button
+                  type="button"
+                  onClick={() => handlePlayEp(lastWatchedRef.episode, lastWatchedRef.seasonNumber)}
+                  className="flex items-center gap-2 px-5 sm:px-6 py-2.5 bg-[#E50914] hover:bg-red-700 active:scale-95 text-white font-bold text-sm rounded-xl shadow-lg shadow-red-600/30 transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-white" />
+                  <span>
+                    Continue Watching S{lastWatchedRef.seasonNumber} E{lastWatchedRef.episode.episodeNumber}
+                  </span>
+                </button>
+              ) : currentSeason.episodes.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => handlePlayEp(currentSeason.episodes[0])}
@@ -166,6 +257,19 @@ export const TVShowDetailsModal: React.FC = () => {
                 >
                   <Play className="w-4 h-4 fill-white" />
                   <span>Watch S{currentSeason.seasonNumber} E1</span>
+                </button>
+              ) : null}
+
+              {nextEpisodeRef && (
+                <button
+                  type="button"
+                  onClick={() => handlePlayEp(nextEpisodeRef.episode, nextEpisodeRef.seasonNumber)}
+                  className="flex items-center gap-2 px-4 sm:px-5 py-2.5 bg-white/10 hover:bg-white/20 active:scale-95 text-white font-bold text-sm rounded-xl border border-white/15 transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5 fill-white" />
+                  <span>
+                    Next Episode · S{nextEpisodeRef.seasonNumber} E{nextEpisodeRef.episode.episodeNumber}
+                  </span>
                 </button>
               )}
 
@@ -325,17 +429,44 @@ export const TVShowDetailsModal: React.FC = () => {
               </div>
             </div>
 
+            {seasons.length > 1 && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3">
+                {seasons.map((s) => {
+                  const isActiveSeason = s.seasonNumber === currentSeason.seasonNumber;
+                  return (
+                    <button
+                      key={s.seasonNumber}
+                      type="button"
+                      onClick={() => setSelectedSeasonNumber(s.seasonNumber)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
+                        isActiveSeason
+                          ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/30'
+                          : 'bg-white/5 text-gray-300 border-white/10 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      Season {s.seasonNumber} ({s.episodes.length})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="space-y-3">
               {currentSeason.episodes.map((ep) => {
                 const epDownload = getDownloadStatus(ep.id);
                 const isDownloaded = Boolean(epDownload?.status === 'completed' && epDownload?.hasLocalBlob);
                 const isDownloading = epDownload?.status === 'downloading';
+                const isLastWatched = lastWatchedRef?.episode.id === ep.id;
 
                 return (
                   <div
                     key={ep.id}
                     onClick={() => handlePlayEp(ep)}
-                    className="group flex flex-col sm:flex-row items-start sm:items-center gap-3.5 p-3 rounded-2xl bg-[#14141c] hover:bg-[#1a1a24] border border-white/5 hover:border-red-500/40 transition-all cursor-pointer shadow-sm hover:shadow-md"
+                    className={`group flex flex-col sm:flex-row items-start sm:items-center gap-3.5 p-3 rounded-2xl bg-[#14141c] hover:bg-[#1a1a24] border transition-all cursor-pointer shadow-sm hover:shadow-md ${
+                      isLastWatched
+                        ? 'border-red-500/60 bg-red-950/15'
+                        : 'border-white/5 hover:border-red-500/40'
+                    }`}
                   >
                     <div className="hidden sm:flex w-8 items-center justify-center font-extrabold text-base text-gray-400 group-hover:text-red-500 font-mono">
                       {ep.episodeNumber}
@@ -361,9 +492,16 @@ export const TVShowDetailsModal: React.FC = () => {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <h4 className="font-bold text-sm text-white group-hover:text-red-400 transition-colors truncate font-['Outfit']">
-                          {ep.title}
+                          Ep {ep.episodeNumber} - {ep.duration} · {ep.title}
                         </h4>
-                        <span className="sm:hidden text-xs text-gray-400 font-mono">{ep.duration}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isLastWatched && (
+                            <span className="text-[10px] font-bold bg-[#E50914] text-white px-2 py-0.5 rounded-full">
+                              Last Watched
+                            </span>
+                          )}
+                          <span className="sm:hidden text-xs text-gray-400 font-mono">{ep.duration}</span>
+                        </div>
                       </div>
                       <p className="text-xs text-gray-400 line-clamp-2 mt-1 leading-relaxed">
                         {ep.synopsis}

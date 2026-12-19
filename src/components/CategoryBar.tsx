@@ -22,6 +22,7 @@ const QUICK_FILTER_PILLS: ReadonlyArray<{ label: string; value: MovieQuickFilter
   { label: 'All', value: 'all' },
   { label: 'Premiere FREE', value: 'premiere_free' },
   { label: 'English Movies', value: 'english' },
+  { label: 'English TV Shows', value: 'english_tv' },
   { label: 'VJ Movies', value: 'vj' },
 ];
 
@@ -58,7 +59,7 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
   return (
     <div className="w-full border-b border-white/5 bg-[#0b0b10] py-3 sticky top-16 z-30">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-2.5">
-        {/* Added Filter Pills: [All] [Premiere FREE] [English Movies] [VJ Movies] + [Action] [Comedy] [Drama] [Horror] [Family] [Sci-Fi] */}
+        {/* Added Filter Pills: [All] [Premiere FREE] [English Movies] [English TV Shows] [VJ Movies] + [Action] [Comedy] [Drama] [Horror] [Family] [Sci-Fi] */}
         {setQuickFilter && setEnglishGenreFilter && (
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-white/5">
             {QUICK_FILTER_PILLS.map((pill) => {

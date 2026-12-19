@@ -17,6 +17,12 @@ import {
   isEnglishOriginalMovie,
   movieMatchesEnglishShortGenre,
 } from './components/EnglishMoviesSection';
+import {
+  EnglishTVShowsSection,
+  isEnglishOriginalTVShow,
+  tvShowMatchesEnglishShortGenre,
+} from './components/EnglishTVShowsSection';
+import { TVShowCard } from './components/TVShowCard';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { SearchView } from './components/SearchView';
 import { WatchlistView } from './components/WatchlistView';
@@ -71,6 +77,7 @@ const MainContent: React.FC = () => {
     setSelectedVJ,
     movies,
     moviesLoading,
+    tvShows,
     firestoreError,
     offlineMode,
     toastMessage,
@@ -242,33 +249,44 @@ const MainContent: React.FC = () => {
     );
   });
 
+  const activeEnglishTVShows = tvShows.filter((s) => {
+    if (!isEnglishOriginalTVShow(s)) return false;
+    return tvShowMatchesEnglishShortGenre(s, englishGenreFilter);
+  });
+
   const filteredTitle =
-    quickFilter === 'english'
+    quickFilter === 'english_tv'
       ? englishGenreFilter !== 'All'
-        ? `English Movies · ${englishGenreFilter}`
-        : 'English Movies - Original Hollywood'
-      : quickFilter === 'vj'
+        ? `English TV Shows · ${englishGenreFilter}`
+        : 'English TV Shows - Series in English'
+      : quickFilter === 'english'
         ? englishGenreFilter !== 'All'
-          ? `VJ Movies · ${englishGenreFilter}`
-          : 'VJ Luganda Movies'
-        : englishGenreFilter !== 'All'
-          ? `${englishGenreFilter} Movies`
-          : selectedVJ !== 'All VJs' && selectedGenre !== 'All'
-            ? `${selectedVJ} · ${selectedGenre} Films`
-            : selectedVJ !== 'All VJs'
-              ? `${selectedVJ} Movies`
-              : selectedGenre === 'All'
-                ? 'VJ Translated Films'
-                : `${selectedGenre} Films`;
+          ? `English Movies · ${englishGenreFilter}`
+          : 'English Movies - Original Hollywood'
+        : quickFilter === 'vj'
+          ? englishGenreFilter !== 'All'
+            ? `VJ Movies · ${englishGenreFilter}`
+            : 'VJ Luganda Movies'
+          : englishGenreFilter !== 'All'
+            ? `${englishGenreFilter} Movies`
+            : selectedVJ !== 'All VJs' && selectedGenre !== 'All'
+              ? `${selectedVJ} · ${selectedGenre} Films`
+              : selectedVJ !== 'All VJs'
+                ? `${selectedVJ} Movies`
+                : selectedGenre === 'All'
+                  ? 'VJ Translated Films'
+                  : `${selectedGenre} Films`;
 
   const filteredEmptyMessage =
-    quickFilter === 'english'
-      ? 'No English Original movies found in this genre yet.'
-      : quickFilter === 'vj'
-        ? 'No VJ Luganda movies found matching this filter.'
-        : selectedVJ !== 'All VJs'
-          ? `No movies found for ${selectedVJ} yet. Try selecting All VJs or another VJ.`
-          : 'No movies found in this category.';
+    quickFilter === 'english_tv'
+      ? 'No English Original TV Shows found in this genre yet.'
+      : quickFilter === 'english'
+        ? 'No English Original movies found in this genre yet.'
+        : quickFilter === 'vj'
+          ? 'No VJ Luganda movies found matching this filter.'
+          : selectedVJ !== 'All VJs'
+            ? `No movies found for ${selectedVJ} yet. Try selecting All VJs or another VJ.`
+            : 'No movies found in this category.';
 
   return (
     <div className="min-h-screen bg-[#070709] text-gray-100 flex flex-col font-['Plus_Jakarta_Sans'] pb-24">
@@ -377,6 +395,9 @@ const MainContent: React.FC = () => {
                     {/* 🎬 ENGLISH MOVIES - Original Hollywood (hidden cleanly when 0 English movies, placed BEFORE Browse by VJ) */}
                     <EnglishMoviesSection movies={movies} />
 
+                    {/* 📺 ENGLISH TV SHOWS - Series in English (hidden cleanly when 0 English TV Shows, placed AFTER English Movies and BEFORE Browse by VJ) */}
+                    <EnglishTVShowsSection tvShows={tvShows} />
+
                     {/* Category Navigation Bar (includes existing filters + Browse by VJ + new filter pills) */}
                     <CategoryBar
                       showSubFilters={true}
@@ -393,6 +414,48 @@ const MainContent: React.FC = () => {
                       <div className="py-2">
                         <PremieresSection />
                       </div>
+                    ) : quickFilter === 'english_tv' ? (
+                      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                        <div className="flex items-end justify-between mb-6 border-b border-white/5 pb-3">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h2 className="text-xl sm:text-2xl font-extrabold text-white font-['Outfit'] tracking-tight">
+                                {filteredTitle}
+                              </h2>
+                              <span className="text-xs font-bold text-red-500 bg-red-950/40 border border-red-800/30 px-2 py-0.5 rounded-full">
+                                {activeEnglishTVShows.length}
+                              </span>
+                            </div>
+                            <p className="text-xs sm:text-sm text-gray-400 mt-1">
+                              Original English Audio - No VJ
+                            </p>
+                          </div>
+                        </div>
+
+                        {activeEnglishTVShows.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center py-16 px-4 text-center rounded-3xl bg-[#121217] border border-white/5">
+                            <p className="text-sm sm:text-base font-bold text-gray-200 mb-3">
+                              {filteredEmptyMessage}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuickFilter('all');
+                                setEnglishGenreFilter('All');
+                              }}
+                              className="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-bold rounded-xl cursor-pointer transition-colors"
+                            >
+                              Explore All
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
+                            {activeEnglishTVShows.map((show) => (
+                              <TVShowCard key={show.id} show={show} />
+                            ))}
+                          </div>
+                        )}
+                      </section>
                     ) : isFilteredView ? (
                       <div className="py-2">
                         <MovieGrid

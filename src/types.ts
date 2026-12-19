@@ -31,7 +31,20 @@ export const ENGLISH_GENRE_ROWS: ReadonlyArray<{
   { value: 'Sci-Fi/Adventure', label: 'English - Sci-Fi / Adventure', shortLabel: 'Sci-Fi' },
 ];
 
-export type MovieQuickFilter = 'all' | 'premiere_free' | 'english' | 'vj';
+export const TV_SHOW_GENRE_ROWS: ReadonlyArray<{
+  value: EnglishGenre;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'Action', label: 'TV Shows - Action', shortLabel: 'Action' },
+  { value: 'Comedy', label: 'TV Shows - Comedy', shortLabel: 'Comedy' },
+  { value: 'Drama/Romance', label: 'TV Shows - Drama / Romance', shortLabel: 'Drama' },
+  { value: 'Horror/Thriller', label: 'TV Shows - Horror / Thriller', shortLabel: 'Horror' },
+  { value: 'Family/Animation', label: 'TV Shows - Family / Animation', shortLabel: 'Family' },
+  { value: 'Sci-Fi/Adventure', label: 'TV Shows - Sci-Fi / Adventure', shortLabel: 'Sci-Fi' },
+];
+
+export type MovieQuickFilter = 'all' | 'premiere_free' | 'english' | 'english_tv' | 'vj';
 export type EnglishShortGenreFilter =
   | 'All'
   | 'Action'
@@ -317,6 +330,8 @@ export interface TVShow {
   isTrending?: boolean;
   isFeatured?: boolean;
   isUgandanExclusive?: boolean;
+  language?: MovieLanguage;
+  englishGenre?: EnglishGenre;
   vjTracks: VJTrack[];
   seasonsCount?: number;
   seasons: Season[];

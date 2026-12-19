@@ -732,9 +732,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     trailerUrl: '',
     duration: '42m',
     synopsis: '',
+    language: 'VJ Luganda' as MovieLanguage,
+    englishGenre: 'Action' as EnglishGenre,
   };
 
   const [tvShowForm, setTvShowForm] = useState(emptyTvShowForm);
+  const [queuedEpisodes, setQueuedEpisodes] = useState<
+    Array<{
+      seasonNumber: number;
+      episodeNumber: number;
+      episodeTitle: string;
+      duration: string;
+      videoUrl: string;
+      link480p: string;
+      link720p: string;
+      link1080p: string;
+      downloadMkvUrl: string;
+    }>
+  >([]);
 
   const [userForm, setUserForm] = useState({
     name: '',
@@ -1293,6 +1308,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     setEditingMusicVideo(null);
     setMovieForm(emptyMovieForm);
     setTvShowForm(emptyTvShowForm);
+    setQueuedEpisodes([]);
     setMusicForm(emptyMusicForm);
     setMovieFieldErrors({});
     setTvFieldErrors({});
@@ -1325,10 +1341,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         episodeNumber: (lastSeason?.episodes.length || 0) + 1,
         trailerUrl: prefillShow.trailerUrl || '',
         synopsis: prefillShow.description || prefillShow.synopsis || '',
+        language: prefillShow.language || 'VJ Luganda',
+        englishGenre: prefillShow.englishGenre || 'Action',
       });
     } else {
       setTvShowForm(emptyTvShowForm);
     }
+    setQueuedEpisodes([]);
     setIsAddTVShowModalOpen(true);
   };
 
@@ -1366,7 +1385,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       trailerUrl: show.trailerUrl || '',
       duration: targetEp?.duration || '42m',
       synopsis: targetEp?.synopsis || show.description || show.synopsis || '',
+      language: show.language || 'VJ Luganda',
+      englishGenre: show.englishGenre || 'Action',
     });
+    setQueuedEpisodes([]);
     setIsAddTVShowModalOpen(true);
   };
 
@@ -1830,17 +1852,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     const dlMkv = tvShowForm.downloadMkvUrl.trim();
     const primaryStream = l720 || l480 || l1080 || tvShowForm.videoUrl.trim();
 
+    const hasQueued = queuedEpisodes.length > 0;
+    const hasCurrentEp = Boolean(tvShowForm.episodeTitle.trim() && (primaryStream || dlMkv));
     const errors: Record<string, boolean> = {};
     if (!tvShowForm.title.trim()) errors.title = true;
     if (!tvShowForm.poster.trim()) errors.poster = true;
-    if (!Number.isFinite(Number(tvShowForm.seasonNumber)) || Number(tvShowForm.seasonNumber) < 1) {
-      errors.seasonNumber = true;
+    if (!hasQueued || hasCurrentEp) {
+      if (!Number.isFinite(Number(tvShowForm.seasonNumber)) || Number(tvShowForm.seasonNumber) < 1) {
+        errors.seasonNumber = true;
+      }
+      if (!Number.isFinite(Number(tvShowForm.episodeNumber)) || Number(tvShowForm.episodeNumber) < 1) {
+        errors.episodeNumber = true;
+      }
+      if (!tvShowForm.episodeTitle.trim()) errors.episodeTitle = true;
+      if (!primaryStream && !dlMkv) errors.streams = true;
     }
-    if (!Number.isFinite(Number(tvShowForm.episodeNumber)) || Number(tvShowForm.episodeNumber) < 1) {
-      errors.episodeNumber = true;
-    }
-    if (!tvShowForm.episodeTitle.trim()) errors.episodeTitle = true;
-    if (!primaryStream && !dlMkv) errors.streams = true;
 
     setTvFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
@@ -1929,29 +1955,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           description: tvShowForm.synopsis.trim() || editingTVShow.description || editingTVShow.synopsis,
           synopsis: tvShowForm.synopsis.trim() || editingTVShow.synopsis || '',
           trailerUrl: tvShowForm.trailerUrl.trim(),
+          language: tvShowForm.language,
+          englishGenre: tvShowForm.englishGenre,
           seasons: cleanedSeasons
         });
       } else {
-        await addEpisodeToShow({
-          showTitle: tvShowForm.title.trim(),
-          posterUrl: tvShowForm.poster.trim(),
-          year: Number(tvShowForm.year) || new Date().getFullYear(),
-          seasonNumber: Number(tvShowForm.seasonNumber),
-          episodeNumber: Number(tvShowForm.episodeNumber),
-          episodeTitle: tvShowForm.episodeTitle.trim(),
-          videoUrl: primaryStream || dlMkv,
-          link480p: l480,
-          link720p: l720,
-          link1080p: l1080,
-          downloadMkvUrl: dlMkv,
-          downloadLink480p: tvShowForm.downloadLink480p.trim(),
-          downloadLink720p: dlMkv || tvShowForm.downloadLink720p.trim(),
-          downloadLink1080p: tvShowForm.downloadLink1080p.trim(),
-          backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
-          trailerUrl: tvShowForm.trailerUrl.trim(),
-          duration: tvShowForm.duration.trim() || '42m',
-          synopsis: tvShowForm.synopsis.trim()
-        });
+        const episodesToSave = [
+          ...queuedEpisodes,
+          ...(tvShowForm.episodeTitle.trim() && (primaryStream || dlMkv)
+            ? [
+                {
+                  seasonNumber: Number(tvShowForm.seasonNumber),
+                  episodeNumber: Number(tvShowForm.episodeNumber),
+                  episodeTitle: tvShowForm.episodeTitle.trim(),
+                  duration: tvShowForm.duration.trim() || '42m',
+                  videoUrl: primaryStream || dlMkv,
+                  link480p: l480,
+                  link720p: l720,
+                  link1080p: l1080,
+                  downloadMkvUrl: dlMkv,
+                },
+              ]
+            : []),
+        ];
+
+        for (const epEntry of episodesToSave) {
+          await addEpisodeToShow({
+            showTitle: tvShowForm.title.trim(),
+            posterUrl: tvShowForm.poster.trim(),
+            year: Number(tvShowForm.year) || new Date().getFullYear(),
+            seasonNumber: epEntry.seasonNumber,
+            episodeNumber: epEntry.episodeNumber,
+            episodeTitle: epEntry.episodeTitle,
+            videoUrl: epEntry.videoUrl,
+            link480p: epEntry.link480p,
+            link720p: epEntry.link720p,
+            link1080p: epEntry.link1080p,
+            downloadMkvUrl: epEntry.downloadMkvUrl,
+            downloadLink480p: tvShowForm.downloadLink480p.trim(),
+            downloadLink720p: epEntry.downloadMkvUrl || tvShowForm.downloadLink720p.trim(),
+            downloadLink1080p: tvShowForm.downloadLink1080p.trim(),
+            backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
+            trailerUrl: tvShowForm.trailerUrl.trim(),
+            duration: epEntry.duration || '42m',
+            synopsis: tvShowForm.synopsis.trim(),
+            language: tvShowForm.language,
+            englishGenre: tvShowForm.englishGenre,
+          });
+        }
       }
 
       setIsAddTVShowModalOpen(false);
@@ -1961,6 +2012,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       setTvFieldErrors({});
       setTvSaveError('');
       setTvShowForm(emptyTvShowForm);
+      setQueuedEpisodes([]);
     } catch (err) {
       const realError = formatRealError(err);
       setTvSaveError(realError);
@@ -4526,7 +4578,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* Language & Genre (Added for English TV Shows) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#181822] border border-white/10">
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1.5">Language</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['English Original', 'VJ Luganda'] as MovieLanguage[]).map((lang) => (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => setTvShowForm({ ...tvShowForm, language: lang })}
+                          className={`py-2 px-2.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            tvShowForm.language === lang
+                              ? 'bg-[#E50914] text-white border-[#E50914]'
+                              : 'bg-black/40 text-gray-300 border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {lang}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1.5">Genre</label>
+                    <select
+                      value={tvShowForm.englishGenre}
+                      onChange={(e) =>
+                        setTvShowForm({
+                          ...tvShowForm,
+                          englishGenre: e.target.value as EnglishGenre,
+                        })
+                      }
+                      className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] text-[11px] font-semibold"
+                    >
+                      {ENGLISH_GENRE_ROWS.map((row) => (
+                        <option key={row.value} value={row.value}>
+                          {row.value}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-gray-300 font-semibold mb-1">
                       Season # <span className="text-red-500">*</span>
@@ -4582,6 +4676,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
                           : 'border-white/10 focus:border-[#E50914]'
                       }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-300 font-semibold mb-1">Duration</label>
+                    <input
+                      type="text"
+                      value={tvShowForm.duration}
+                      onChange={(e) => setTvShowForm({ ...tvShowForm, duration: e.target.value })}
+                      placeholder="e.g. 45min"
+                      className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
                     />
                   </div>
                 </div>
@@ -4680,22 +4784,113 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   />
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                {queuedEpisodes.length > 0 && (
+                  <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-emerald-300">
+                        Queued Episodes ({queuedEpisodes.length}) — ready to save
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQueuedEpisodes([])}
+                        className="text-[10px] text-gray-400 hover:text-white cursor-pointer"
+                      >
+                        Clear Queue
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {queuedEpisodes.map((ep, idx) => (
+                        <span
+                          key={`${ep.seasonNumber}-${ep.episodeNumber}-${idx}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/50 border border-white/10 text-[11px] text-gray-200"
+                        >
+                          <strong className="text-emerald-400">
+                            S{ep.seasonNumber}E{ep.episodeNumber}
+                          </strong>
+                          <span>{ep.episodeTitle}</span>
+                          <span className="text-gray-400">({ep.duration})</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQueuedEpisodes((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-gray-400 hover:text-red-400 cursor-pointer"
+                            aria-label="Remove queued episode"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-white/10">
                   <button
                     type="button"
-                    onClick={() => setIsAddMovieModalOpen(false)}
-                    className="px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl cursor-pointer"
+                    onClick={() => {
+                      const l480 = tvShowForm.link480p.trim();
+                      const l720 = tvShowForm.link720p.trim();
+                      const l1080 = tvShowForm.link1080p.trim();
+                      const dlMkv = tvShowForm.downloadMkvUrl.trim();
+                      const stream = l720 || l480 || l1080 || tvShowForm.videoUrl.trim() || dlMkv;
+                      if (!tvShowForm.episodeTitle.trim() || !stream) {
+                        setTvSaveError('Enter Episode Title and at least one Google Drive / video link before adding another episode.');
+                        return;
+                      }
+                      setTvSaveError('');
+                      setTvFieldErrors((prev) => ({ ...prev, episodeTitle: false, streams: false }));
+                      setQueuedEpisodes((prev) => [
+                        ...prev,
+                        {
+                          seasonNumber: Number(tvShowForm.seasonNumber) || 1,
+                          episodeNumber: Number(tvShowForm.episodeNumber) || 1,
+                          episodeTitle: tvShowForm.episodeTitle.trim(),
+                          duration: tvShowForm.duration.trim() || '45min',
+                          videoUrl: stream,
+                          link480p: l480,
+                          link720p: l720,
+                          link1080p: l1080,
+                          downloadMkvUrl: dlMkv,
+                        },
+                      ]);
+                      setTvShowForm((prev) => ({
+                        ...prev,
+                        episodeNumber: (Number(prev.episodeNumber) || 1) + 1,
+                        episodeTitle: '',
+                        videoUrl: '',
+                        link480p: '',
+                        link720p: '',
+                        link1080p: '',
+                        downloadMkvUrl: '',
+                      }));
+                    }}
+                    className="px-3.5 py-2 bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl border border-white/15 cursor-pointer"
                   >
-                    Cancel
+                    + Add Another Episode
                   </button>
-                  <button
-                    type="submit"
-                    disabled={tvPosterUploading || tvVideoUploading || savingTVShow}
-                    className="px-6 py-2.5 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 flex items-center gap-2 cursor-pointer"
-                  >
-                    {savingTVShow && <Loader2 className="w-4 h-4 animate-spin" />}
-                    <span>Save TV Episode</span>
-                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsAddMovieModalOpen(false)}
+                      className="px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={tvPosterUploading || tvVideoUploading || savingTVShow}
+                      className="px-6 py-2.5 bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl shadow-md shadow-red-600/30 flex items-center gap-2 cursor-pointer"
+                    >
+                      {savingTVShow && <Loader2 className="w-4 h-4 animate-spin" />}
+                      <span>
+                        {queuedEpisodes.length > 0
+                          ? `Save ${queuedEpisodes.length + (tvShowForm.episodeTitle.trim() ? 1 : 0)} Episodes`
+                          : 'Save TV Episode'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </form>
             ) : (
@@ -5351,6 +5546,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     onChange={(e) => setTvShowForm({ ...tvShowForm, year: Number(e.target.value) })}
                     className="w-full bg-[#181822] text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
                   />
+                </div>
+              </div>
+
+              {/* Language & Genre (Added for English TV Shows) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#181822] border border-white/10">
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1.5">Language</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['English Original', 'VJ Luganda'] as MovieLanguage[]).map((lang) => (
+                      <button
+                        key={lang}
+                        type="button"
+                        onClick={() => setTvShowForm({ ...tvShowForm, language: lang })}
+                        className={`py-2 px-2.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          tvShowForm.language === lang
+                            ? 'bg-[#E50914] text-white border-[#E50914]'
+                            : 'bg-black/40 text-gray-300 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        {lang}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-gray-300 font-semibold mb-1.5">Genre</label>
+                  <select
+                    value={tvShowForm.englishGenre}
+                    onChange={(e) =>
+                      setTvShowForm({
+                        ...tvShowForm,
+                        englishGenre: e.target.value as EnglishGenre,
+                      })
+                    }
+                    className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] text-[11px] font-semibold"
+                  >
+                    {ENGLISH_GENRE_ROWS.map((row) => (
+                      <option key={row.value} value={row.value}>
+                        {row.value}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

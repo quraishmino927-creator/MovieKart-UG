@@ -32,9 +32,9 @@ import {
 } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 
-type ActiveQuality = '480p' | '720p' | '1080p';
+type ActiveQuality = '240p' | '360p' | '480p' | '720p' | '1080p';
 
-const QUALITIES: ActiveQuality[] = ['480p', '720p', '1080p'];
+const QUALITIES: ActiveQuality[] = ['240p', '360p', '480p', '720p', '1080p'];
 
 function formatTime(timeInSec: number): string {
   if (!Number.isFinite(timeInSec) || timeInSec < 0) return '0:00';
@@ -139,7 +139,7 @@ export const VideoPlayerModal: React.FC = () => {
 
   const hasSeparateQualityUrl = useCallback(
     (q: ActiveQuality): boolean => {
-      if (q === '480p') return Boolean(url480p);
+      if (q === '240p' || q === '360p' || q === '480p') return Boolean(url480p);
       if (q === '720p') return Boolean(url720p);
       return Boolean(url1080p);
     },
@@ -150,7 +150,7 @@ export const VideoPlayerModal: React.FC = () => {
   const resolveQualityUrl = useCallback(
     (q: ActiveQuality): string => {
       const ordered =
-        q === '480p'
+        q === '240p' || q === '360p' || q === '480p'
           ? [url480p, primaryVideoUrl, url720p, url1080p]
           : q === '720p'
             ? [url720p, primaryVideoUrl, url480p, url1080p]
@@ -652,18 +652,21 @@ export const VideoPlayerModal: React.FC = () => {
               </h2>
 
               {!isYouTube && !item.offlineOnly && (
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                   {QUALITIES.map((q) => {
                     const active = activeQuality === q;
                     return (
                       <button
                         key={q}
                         type="button"
+                        title={q === '240p' ? '240p - Data Saver (~150MB)' : q === '1080p' ? '1080p (~1.5GB)' : q}
                         onClick={() => handleQualityChange(q)}
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold transition-colors cursor-pointer ${
+                        className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-extrabold transition-colors cursor-pointer ${
                           active
                             ? 'bg-[#E50914] text-white shadow-sm shadow-red-600/40'
-                            : 'bg-black/70 text-gray-200 border border-white/15 hover:bg-white/20'
+                            : q === '240p'
+                              ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-900/80'
+                              : 'bg-black/70 text-gray-200 border border-white/15 hover:bg-white/20'
                         }`}
                       >
                         {q}
@@ -793,6 +796,16 @@ export const VideoPlayerModal: React.FC = () => {
       {!requiresSubscription && (
         <div className="w-full bg-[#0c0c12] border-y border-white/10 px-3 sm:px-5 py-2.5">
           <div className="max-w-5xl mx-auto space-y-2">
+            {!isYouTube && !item.offlineOnly && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] text-gray-400">
+                <span className="font-semibold text-emerald-300">
+                  240p - Data Saver · 150MB | 1080p - 1.5GB
+                </span>
+                <span className="text-gray-400">
+                  Selected: <strong className="text-white">{activeQuality}</strong>
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {safeOriginalExternalUrl ? (
                 <a
