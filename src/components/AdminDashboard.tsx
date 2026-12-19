@@ -60,6 +60,9 @@ import {
 } from 'lucide-react';
 import {
   Movie,
+  MovieLanguage,
+  EnglishGenre,
+  ENGLISH_GENRE_ROWS,
   TVShow,
   Episode,
   Genre,
@@ -702,6 +705,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     isFeatured: true,
     isUgandanExclusive: false,
     showInBanner: false,
+    language: 'VJ Luganda' as MovieLanguage,
+    englishGenre: 'Action' as EnglishGenre,
     vjName: 'VJ Junior',
     vjLanguage: 'Luganda'
   };
@@ -1412,6 +1417,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       isFeatured: !!movie.isFeatured,
       isUgandanExclusive: !!movie.isUgandanExclusive,
       showInBanner: Boolean(movie.showInBanner),
+      language:
+        movie.language === 'English Original' ? 'English Original' : 'VJ Luganda',
+      englishGenre: movie.englishGenre || 'Action',
       vjName: movie.vjTracks?.[0]?.name || 'VJ Junior',
       vjLanguage: movie.vjTracks?.[0]?.language || 'Luganda'
     });
@@ -1734,12 +1742,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     }
 
     setSavingMovie(true);
+    const isEnglishOriginal = movieForm.language === 'English Original';
     const vjTrack = {
       id: `vj_${Date.now()}`,
-      name: movieForm.vjName,
-      language: movieForm.vjLanguage,
+      name: isEnglishOriginal ? 'Original English' : movieForm.vjName,
+      language: isEnglishOriginal ? 'English' : movieForm.vjLanguage,
       isDefault: true,
-      commentaryQuotes: ['MovieKart UG Exclusive Stream']
+      commentaryQuotes: [
+        isEnglishOriginal ? 'Original Hollywood Audio' : 'MovieKart UG Exclusive Stream',
+      ],
     };
 
     try {
@@ -1781,6 +1792,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         isFeatured: movieForm.isFeatured,
         isUgandanExclusive: movieForm.isUgandanExclusive,
         showInBanner: movieForm.showInBanner,
+        language: movieForm.language,
+        englishGenre: isEnglishOriginal ? movieForm.englishGenre : undefined,
         vjTracks: [vjTrack]
       };
 
@@ -4952,6 +4965,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     className="w-full bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
                   />
                 </div>
+              </div>
+
+              {/* 2 New Fields ONLY: Movie Language + Conditional English Genre */}
+              <div className="rounded-2xl bg-[#181822] border border-white/10 p-3.5 space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-200 mb-2">
+                    Movie Language
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['VJ Luganda', 'English Original'] as MovieLanguage[]).map((lang) => {
+                      const active = movieForm.language === lang;
+                      return (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => setMovieForm({ ...movieForm, language: lang })}
+                          className={`py-2 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/25'
+                              : 'bg-black/40 text-gray-300 border-white/10 hover:bg-white/10 hover:text-white'
+                          }`}
+                        >
+                          {lang}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {movieForm.language === 'English Original' && (
+                  <div className="pt-2 border-t border-white/10">
+                    <label className="block text-xs font-bold text-gray-200 mb-2">
+                      Genre
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {ENGLISH_GENRE_ROWS.map((row) => {
+                        const active = movieForm.englishGenre === row.value;
+                        return (
+                          <button
+                            key={row.value}
+                            type="button"
+                            onClick={() =>
+                              setMovieForm({ ...movieForm, englishGenre: row.value })
+                            }
+                            className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                              active
+                                ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/25'
+                                : 'bg-black/40 text-gray-300 border-white/10 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            {row.value}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Hero Banner Slide toggle (Max 5) */}

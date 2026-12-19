@@ -59,6 +59,8 @@ import {
   TVShow,
   Episode,
   Genre,
+  MovieLanguage,
+  EnglishGenre,
   DownloadItem,
   UserAccount,
   ActiveTab,
@@ -1116,6 +1118,14 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             isFeatured: Boolean(data.isFeatured),
             isUgandanExclusive: Boolean(data.isUgandanExclusive),
             showInBanner: Boolean(data.showInBanner),
+            language:
+              data.language === 'English Original'
+                ? ('English Original' as MovieLanguage)
+                : ('VJ Luganda' as MovieLanguage),
+            englishGenre:
+              typeof data.englishGenre === 'string' && data.englishGenre.trim()
+                ? (data.englishGenre.trim() as EnglishGenre)
+                : undefined,
             vjName: rawVjName || loadedVjTracks[0]?.name || '',
             vjTracks: loadedVjTracks,
             viewsCount: realViewsCount,
@@ -3387,6 +3397,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       isFeatured: Boolean(movieData.isFeatured),
       isUgandanExclusive: Boolean(movieData.isUgandanExclusive),
       showInBanner: Boolean(movieData.showInBanner),
+      language:
+        movieData.language === 'English Original' ? 'English Original' : 'VJ Luganda',
+      englishGenre:
+        movieData.language === 'English Original'
+          ? movieData.englishGenre || 'Action'
+          : '',
       vjName: vjTracks[0]?.name || '',
       vjTracks,
       viewsCount: 0,
@@ -3476,6 +3492,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         isFeatured: Boolean(updatedMovie.isFeatured),
         isUgandanExclusive: Boolean(updatedMovie.isUgandanExclusive),
         showInBanner: Boolean(updatedMovie.showInBanner),
+        language:
+          updatedMovie.language === 'English Original' ? 'English Original' : 'VJ Luganda',
+        englishGenre:
+          updatedMovie.language === 'English Original'
+            ? updatedMovie.englishGenre || 'Action'
+            : '',
         vjName: updatedMovie.vjTracks?.[0]?.name || updatedMovie.vjName || '',
         vjTracks: updatedMovie.vjTracks || [],
       });

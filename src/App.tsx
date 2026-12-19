@@ -12,6 +12,11 @@ import { TVShowsSection } from './components/TVShowsSection';
 import { LiveTVSection } from './components/LiveTVSection';
 import { MusicVideosSection } from './components/MusicVideosSection';
 import { PremieresSection } from './components/PremieresSection';
+import {
+  EnglishMoviesSection,
+  isEnglishOriginalMovie,
+  movieMatchesEnglishShortGenre,
+} from './components/EnglishMoviesSection';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { SearchView } from './components/SearchView';
 import { WatchlistView } from './components/WatchlistView';
@@ -23,7 +28,13 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { WhatsAppSupportButton } from './components/WhatsAppSupportButton';
 import { SubscriptionLockedModal } from './components/SubscriptionLockedModal';
 import { WifiOff, Film, Loader2, AlertCircle, Ticket, MessageCircle } from 'lucide-react';
-import { Movie, NAMED_VJS, VJFilter } from './types';
+import {
+  EnglishShortGenreFilter,
+  Movie,
+  MovieQuickFilter,
+  NAMED_VJS,
+  VJFilter,
+} from './types';
 
 const normalizeLabel = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -68,6 +79,8 @@ const MainContent: React.FC = () => {
   } = useMovieContext();
 
   const [filterVJOnly, setFilterVJOnly] = useState(false);
+  const [quickFilter, setQuickFilter] = useState<MovieQuickFilter>('all');
+  const [englishGenreFilter, setEnglishGenreFilter] = useState<EnglishShortGenreFilter>('All');
   const [showSubscriptionLockedModal, setShowSubscriptionLockedModal] = useState(false);
 
   // Admin route (/admin): only accessible by typing /admin at the end of the URL
@@ -203,28 +216,59 @@ const MainContent: React.FC = () => {
   const dramaMovies = movies.filter((m) => m.genre === 'Drama');
   const thrillerMovies = movies.filter((m) => m.genre === 'Thriller');
 
-  // Currently filtered view when a specific genre, VJ toggle, or Browse-by-VJ chip is active
-  const isFilteredView = selectedGenre !== 'All' || filterVJOnly || selectedVJ !== 'All VJs';
+  // Currently filtered view when a specific genre, VJ toggle, Browse-by-VJ chip, or new quick filter pill is active
+  const isFilteredView =
+    selectedGenre !== 'All' ||
+    filterVJOnly ||
+    selectedVJ !== 'All VJs' ||
+    quickFilter !== 'all' ||
+    englishGenreFilter !== 'All';
   const activeGenreMovies = movies.filter((m) => {
     const matchesGenre = selectedGenre === 'All' || m.genre === selectedGenre;
     const matchesVJToggle = !filterVJOnly || (m.vjTracks && m.vjTracks.length > 0);
     const matchesSelectedVJ = movieMatchesSelectedVJ(m, selectedVJ);
-    return matchesGenre && matchesVJToggle && matchesSelectedVJ;
+    const matchesQuick =
+      quickFilter === 'all' ||
+      quickFilter === 'premiere_free' ||
+      (quickFilter === 'english' && isEnglishOriginalMovie(m)) ||
+      (quickFilter === 'vj' && !isEnglishOriginalMovie(m));
+    const matchesEnglishGenre = movieMatchesEnglishShortGenre(m, englishGenreFilter);
+    return (
+      matchesGenre &&
+      matchesVJToggle &&
+      matchesSelectedVJ &&
+      matchesQuick &&
+      matchesEnglishGenre
+    );
   });
 
   const filteredTitle =
-    selectedVJ !== 'All VJs' && selectedGenre !== 'All'
-      ? `${selectedVJ} · ${selectedGenre} Films`
-      : selectedVJ !== 'All VJs'
-        ? `${selectedVJ} Movies`
-        : selectedGenre === 'All'
-          ? 'VJ Translated Films'
-          : `${selectedGenre} Films`;
+    quickFilter === 'english'
+      ? englishGenreFilter !== 'All'
+        ? `English Movies · ${englishGenreFilter}`
+        : 'English Movies - Original Hollywood'
+      : quickFilter === 'vj'
+        ? englishGenreFilter !== 'All'
+          ? `VJ Movies · ${englishGenreFilter}`
+          : 'VJ Luganda Movies'
+        : englishGenreFilter !== 'All'
+          ? `${englishGenreFilter} Movies`
+          : selectedVJ !== 'All VJs' && selectedGenre !== 'All'
+            ? `${selectedVJ} · ${selectedGenre} Films`
+            : selectedVJ !== 'All VJs'
+              ? `${selectedVJ} Movies`
+              : selectedGenre === 'All'
+                ? 'VJ Translated Films'
+                : `${selectedGenre} Films`;
 
   const filteredEmptyMessage =
-    selectedVJ !== 'All VJs'
-      ? `No movies found for ${selectedVJ} yet. Try selecting All VJs or another VJ.`
-      : 'No movies found in this category.';
+    quickFilter === 'english'
+      ? 'No English Original movies found in this genre yet.'
+      : quickFilter === 'vj'
+        ? 'No VJ Luganda movies found matching this filter.'
+        : selectedVJ !== 'All VJs'
+          ? `No movies found for ${selectedVJ} yet. Try selecting All VJs or another VJ.`
+          : 'No movies found in this category.';
 
   return (
     <div className="min-h-screen bg-[#070709] text-gray-100 flex flex-col font-['Plus_Jakarta_Sans'] pb-24">
@@ -330,22 +374,35 @@ const MainContent: React.FC = () => {
                     {/* Continue Watching Row */}
                     <ContinueWatchingRow />
 
-                    {/* Category Navigation Bar */}
+                    {/* 🎬 ENGLISH MOVIES - Original Hollywood (hidden cleanly when 0 English movies, placed BEFORE Browse by VJ) */}
+                    <EnglishMoviesSection movies={movies} />
+
+                    {/* Category Navigation Bar (includes existing filters + Browse by VJ + new filter pills) */}
                     <CategoryBar
                       showSubFilters={true}
                       filterVJOnly={filterVJOnly}
                       setFilterVJOnly={setFilterVJOnly}
+                      quickFilter={quickFilter}
+                      setQuickFilter={setQuickFilter}
+                      englishGenreFilter={englishGenreFilter}
+                      setEnglishGenreFilter={setEnglishGenreFilter}
                     />
 
-                    {/* When a specific Genre, VJ Translated toggle, or Browse-by-VJ filter is selected */}
-                    {isFilteredView ? (
+                    {/* When Premiere FREE filter pill is selected */}
+                    {quickFilter === 'premiere_free' ? (
+                      <div className="py-2">
+                        <PremieresSection />
+                      </div>
+                    ) : isFilteredView ? (
                       <div className="py-2">
                         <MovieGrid
                           title={filteredTitle}
                           subtitle={
-                            selectedVJ !== 'All VJs'
-                              ? `Showing ${activeGenreMovies.length} ${activeGenreMovies.length === 1 ? 'movie' : 'movies'} translated by ${selectedVJ}`
-                              : `Discover curated ${selectedGenre.toLowerCase()} cinema with high-definition audio & VJ translation`
+                            quickFilter === 'english'
+                              ? 'Original Hollywood movies with existing player, Voucher & Data Saver'
+                              : selectedVJ !== 'All VJs'
+                                ? `Showing ${activeGenreMovies.length} ${activeGenreMovies.length === 1 ? 'movie' : 'movies'} translated by ${selectedVJ}`
+                                : `Discover curated ${selectedGenre.toLowerCase()} cinema with high-definition audio & VJ translation`
                           }
                           movies={activeGenreMovies}
                           emptyMessage={filteredEmptyMessage}
@@ -353,6 +410,8 @@ const MainContent: React.FC = () => {
                             setSelectedGenre('All');
                             setSelectedVJ('All VJs');
                             setFilterVJOnly(false);
+                            setQuickFilter('all');
+                            setEnglishGenreFilter('All');
                           }}
                         />
                       </div>

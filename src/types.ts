@@ -8,6 +8,39 @@ export type Genre =
   | 'Thriller'
   | 'Animation';
 
+export type MovieLanguage = 'VJ Luganda' | 'English Original';
+
+export type EnglishGenre =
+  | 'Action'
+  | 'Comedy'
+  | 'Drama/Romance'
+  | 'Horror/Thriller'
+  | 'Family/Animation'
+  | 'Sci-Fi/Adventure';
+
+export const ENGLISH_GENRE_ROWS: ReadonlyArray<{
+  value: EnglishGenre;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'Action', label: 'English - Action', shortLabel: 'Action' },
+  { value: 'Comedy', label: 'English - Comedy', shortLabel: 'Comedy' },
+  { value: 'Drama/Romance', label: 'English - Drama / Romance', shortLabel: 'Drama' },
+  { value: 'Horror/Thriller', label: 'English - Horror / Thriller', shortLabel: 'Horror' },
+  { value: 'Family/Animation', label: 'English - Family / Animation', shortLabel: 'Family' },
+  { value: 'Sci-Fi/Adventure', label: 'English - Sci-Fi / Adventure', shortLabel: 'Sci-Fi' },
+];
+
+export type MovieQuickFilter = 'all' | 'premiere_free' | 'english' | 'vj';
+export type EnglishShortGenreFilter =
+  | 'All'
+  | 'Action'
+  | 'Comedy'
+  | 'Drama'
+  | 'Horror'
+  | 'Family'
+  | 'Sci-Fi';
+
 export const NAMED_VJS = [
   'VJ Ice P',
   'VJ Emmy',
@@ -226,6 +259,8 @@ export interface Movie {
   isFeatured?: boolean;
   isUgandanExclusive?: boolean;
   showInBanner?: boolean;
+  language?: MovieLanguage;
+  englishGenre?: EnglishGenre;
   vjName?: string;
   vjTracks: VJTrack[];
   viewsCount?: number;

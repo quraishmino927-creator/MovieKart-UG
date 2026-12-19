@@ -1,18 +1,47 @@
 import React from 'react';
 import { useMovieContext } from '../context/MovieContext';
-import { Genre, VJ_FILTER_OPTIONS } from '../types';
-import { Flame, Volume2, Film, Mic } from 'lucide-react';
+import {
+  EnglishShortGenreFilter,
+  Genre,
+  MovieQuickFilter,
+  VJ_FILTER_OPTIONS,
+} from '../types';
+import { Flame, Volume2, Film, Mic, Clapperboard } from 'lucide-react';
 
 interface CategoryBarProps {
   showSubFilters?: boolean;
   filterVJOnly?: boolean;
   setFilterVJOnly?: (v: boolean) => void;
+  quickFilter?: MovieQuickFilter;
+  setQuickFilter?: (v: MovieQuickFilter) => void;
+  englishGenreFilter?: EnglishShortGenreFilter;
+  setEnglishGenreFilter?: (v: EnglishShortGenreFilter) => void;
 }
+
+const QUICK_FILTER_PILLS: ReadonlyArray<{ label: string; value: MovieQuickFilter }> = [
+  { label: 'All', value: 'all' },
+  { label: 'Premiere FREE', value: 'premiere_free' },
+  { label: 'English Movies', value: 'english' },
+  { label: 'VJ Movies', value: 'vj' },
+];
+
+const EXTRA_GENRE_PILLS: ReadonlyArray<{ label: string; value: EnglishShortGenreFilter }> = [
+  { label: 'Action', value: 'Action' },
+  { label: 'Comedy', value: 'Comedy' },
+  { label: 'Drama', value: 'Drama' },
+  { label: 'Horror', value: 'Horror' },
+  { label: 'Family', value: 'Family' },
+  { label: 'Sci-Fi', value: 'Sci-Fi' },
+];
 
 export const CategoryBar: React.FC<CategoryBarProps> = ({
   showSubFilters = true,
   filterVJOnly = false,
-  setFilterVJOnly
+  setFilterVJOnly,
+  quickFilter = 'all',
+  setQuickFilter,
+  englishGenreFilter = 'All',
+  setEnglishGenreFilter,
 }) => {
   const { selectedGenre, setSelectedGenre, selectedVJ, setSelectedVJ } = useMovieContext();
 
@@ -29,6 +58,65 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
   return (
     <div className="w-full border-b border-white/5 bg-[#0b0b10] py-3 sticky top-16 z-30">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-2.5">
+        {/* Added Filter Pills: [All] [Premiere FREE] [English Movies] [VJ Movies] + [Action] [Comedy] [Drama] [Horror] [Family] [Sci-Fi] */}
+        {setQuickFilter && setEnglishGenreFilter && (
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-white/5">
+            {QUICK_FILTER_PILLS.map((pill) => {
+              const isSelected = quickFilter === pill.value;
+              const isPremiere = pill.value === 'premiere_free';
+              return (
+                <button
+                  key={pill.value}
+                  type="button"
+                  onClick={() => {
+                    setQuickFilter(pill.value);
+                    if (pill.value === 'all' || pill.value === 'premiere_free') {
+                      setEnglishGenreFilter('All');
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center gap-1.5 ${
+                    isSelected
+                      ? isPremiere
+                        ? 'bg-[#25D366] text-black shadow-md shadow-[#25D366]/25'
+                        : 'bg-[#E50914] text-white shadow-md shadow-red-600/30'
+                      : isPremiere
+                        ? 'bg-[#25D366]/10 text-[#25D366] border border-[#25D366]/30 hover:bg-[#25D366]/20'
+                        : 'bg-white/5 text-gray-200 border border-white/10 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {isPremiere && <Clapperboard className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{pill.label}</span>
+                </button>
+              );
+            })}
+
+            <span className="h-5 w-px bg-white/10 mx-1 shrink-0" aria-hidden="true" />
+
+            {EXTRA_GENRE_PILLS.map((pill) => {
+              const isSelected = englishGenreFilter === pill.value && quickFilter !== 'premiere_free';
+              return (
+                <button
+                  key={pill.value}
+                  type="button"
+                  onClick={() => {
+                    if (quickFilter === 'premiere_free') {
+                      setQuickFilter('all');
+                    }
+                    setEnglishGenreFilter(isSelected ? 'All' : pill.value);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#E50914] text-white shadow-md shadow-red-600/30'
+                      : 'bg-white/5 text-gray-300 hover:text-white hover:bg-white/10 border border-white/5'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Row 1: Genre Filter Row */}
         <div className="flex items-center justify-between gap-4 overflow-x-auto no-scrollbar py-0.5">
           {/* Main Genre Tabs */}
@@ -119,3 +207,4 @@ export const CategoryBar: React.FC<CategoryBarProps> = ({
     </div>
   );
 };
+
