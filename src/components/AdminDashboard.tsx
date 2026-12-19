@@ -734,6 +734,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     synopsis: '',
     language: 'VJ Luganda' as MovieLanguage,
     englishGenre: 'Action' as EnglishGenre,
+    vjName: 'VJ Junior',
   };
 
   const [tvShowForm, setTvShowForm] = useState(emptyTvShowForm);
@@ -1343,6 +1344,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         synopsis: prefillShow.description || prefillShow.synopsis || '',
         language: prefillShow.language || 'VJ Luganda',
         englishGenre: prefillShow.englishGenre || 'Action',
+        vjName: prefillShow.vjName || prefillShow.vjTracks?.[0]?.name || 'VJ Junior',
       });
     } else {
       setTvShowForm(emptyTvShowForm);
@@ -1387,6 +1389,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       synopsis: targetEp?.synopsis || show.description || show.synopsis || '',
       language: show.language || 'VJ Luganda',
       englishGenre: show.englishGenre || 'Action',
+      vjName:
+        show.language === 'English Original'
+          ? 'VJ Junior'
+          : show.vjName || show.vjTracks?.[0]?.name || 'VJ Junior',
     });
     setQueuedEpisodes([]);
     setIsAddTVShowModalOpen(true);
@@ -1957,6 +1963,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           trailerUrl: tvShowForm.trailerUrl.trim(),
           language: tvShowForm.language,
           englishGenre: tvShowForm.englishGenre,
+          vjName:
+            tvShowForm.language === 'English Original'
+              ? 'Original English'
+              : tvShowForm.vjName || 'VJ Junior',
           seasons: cleanedSeasons
         });
       } else {
@@ -2001,6 +2011,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             synopsis: tvShowForm.synopsis.trim(),
             language: tvShowForm.language,
             englishGenre: tvShowForm.englishGenre,
+            vjName:
+              tvShowForm.language === 'English Original'
+                ? 'Original English'
+                : tvShowForm.vjName || 'VJ Junior',
           });
         }
       }
@@ -4578,10 +4592,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   )}
                 </div>
 
-                {/* Language & Genre (Added for English TV Shows) */}
+                {/* Language, Conditional VJ Name & Genre */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#181822] border border-white/10">
                   <div>
-                    <label className="block text-gray-300 font-semibold mb-1.5">Language</label>
+                    <label className="block text-gray-300 font-semibold mb-1.5">
+                      Language <span className="text-red-500">*</span>
+                    </label>
                     <div className="grid grid-cols-2 gap-1.5">
                       {(['English Original', 'VJ Luganda'] as MovieLanguage[]).map((lang) => (
                         <button
@@ -4618,6 +4634,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       ))}
                     </select>
                   </div>
+                  {tvShowForm.language === 'VJ Luganda' && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-gray-300 font-semibold mb-1.5">
+                        VJ Name <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={tvShowForm.vjName}
+                        onChange={(e) => setTvShowForm({ ...tvShowForm, vjName: e.target.value })}
+                        className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] text-[11px] font-semibold"
+                      >
+                        {NAMED_VJS.map((vj) => (
+                          <option key={vj} value={vj}>
+                            {vj}
+                          </option>
+                        ))}
+                        <option value="Other VJs">Other VJs</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -5549,10 +5584,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </div>
               </div>
 
-              {/* Language & Genre (Added for English TV Shows) */}
+              {/* Language, Conditional VJ Name & Genre */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#181822] border border-white/10">
                 <div>
-                  <label className="block text-gray-300 font-semibold mb-1.5">Language</label>
+                  <label className="block text-gray-300 font-semibold mb-1.5">
+                    Language <span className="text-red-500">*</span>
+                  </label>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(['English Original', 'VJ Luganda'] as MovieLanguage[]).map((lang) => (
                       <button
@@ -5589,6 +5626,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     ))}
                   </select>
                 </div>
+                {tvShowForm.language === 'VJ Luganda' && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-gray-300 font-semibold mb-1.5">
+                      VJ Name <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      value={tvShowForm.vjName}
+                      onChange={(e) => setTvShowForm({ ...tvShowForm, vjName: e.target.value })}
+                      className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] text-[11px] font-semibold"
+                    >
+                      {NAMED_VJS.map((vj) => (
+                        <option key={vj} value={vj}>
+                          {vj}
+                        </option>
+                      ))}
+                      <option value="Other VJs">Other VJs</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div

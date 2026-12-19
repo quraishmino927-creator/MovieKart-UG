@@ -192,9 +192,13 @@ export const TVShowDetailsModal: React.FC = () => {
               <span className="bg-[#E50914] font-bold px-2 py-0.5 rounded text-[11px] uppercase tracking-wide">
                 TV Series · {show.englishGenre || show.genre}
               </span>
-              {show.language === 'English Original' && (
+              {show.language === 'English Original' ? (
                 <span className="bg-white/15 border border-white/25 text-white font-bold px-2 py-0.5 rounded text-[11px]">
-                  English Original
+                  Original English
+                </span>
+              ) : (
+                <span className="bg-red-950/60 border border-red-500/40 text-red-300 font-bold px-2 py-0.5 rounded text-[11px]">
+                  {show.vjName || activeTrack?.name || 'VJ Junior'} ({activeTrack?.language || 'Luganda'})
                 </span>
               )}
               <span className="text-amber-400 font-bold flex items-center gap-1 tabular-nums">

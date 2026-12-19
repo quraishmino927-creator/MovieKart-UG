@@ -44,6 +44,32 @@ export const TV_SHOW_GENRE_ROWS: ReadonlyArray<{
   { value: 'Sci-Fi/Adventure', label: 'TV Shows - Sci-Fi / Adventure', shortLabel: 'Sci-Fi' },
 ];
 
+export const ENGLISH_TV_GENRE_ROWS: ReadonlyArray<{
+  value: EnglishGenre;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'Action', label: 'English TV - Action', shortLabel: 'Action' },
+  { value: 'Comedy', label: 'English TV - Comedy', shortLabel: 'Comedy' },
+  { value: 'Drama/Romance', label: 'English TV - Drama / Romance', shortLabel: 'Drama' },
+  { value: 'Horror/Thriller', label: 'English TV - Horror / Thriller', shortLabel: 'Horror' },
+  { value: 'Family/Animation', label: 'English TV - Family / Animation', shortLabel: 'Family' },
+  { value: 'Sci-Fi/Adventure', label: 'English TV - Sci-Fi / Adventure', shortLabel: 'Sci-Fi' },
+];
+
+export const VJ_TV_GENRE_ROWS: ReadonlyArray<{
+  value: EnglishGenre;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'Action', label: 'VJ TV - Action', shortLabel: 'Action' },
+  { value: 'Comedy', label: 'VJ TV - Comedy', shortLabel: 'Comedy' },
+  { value: 'Drama/Romance', label: 'VJ TV - Drama / Romance', shortLabel: 'Drama' },
+  { value: 'Horror/Thriller', label: 'VJ TV - Horror / Thriller', shortLabel: 'Horror' },
+  { value: 'Family/Animation', label: 'VJ TV - Family / Animation', shortLabel: 'Family' },
+  { value: 'Sci-Fi/Adventure', label: 'VJ TV - Sci-Fi / Adventure', shortLabel: 'Sci-Fi' },
+];
+
 export type MovieQuickFilter = 'all' | 'premiere_free' | 'english' | 'english_tv' | 'vj';
 export type EnglishShortGenreFilter =
   | 'All'
@@ -332,6 +358,7 @@ export interface TVShow {
   isUgandanExclusive?: boolean;
   language?: MovieLanguage;
   englishGenre?: EnglishGenre;
+  vjName?: string;
   vjTracks: VJTrack[];
   seasonsCount?: number;
   seasons: Season[];

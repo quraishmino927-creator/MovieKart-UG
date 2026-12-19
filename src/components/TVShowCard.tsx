@@ -13,6 +13,11 @@ export const TVShowCard: React.FC<TVShowCardProps> = ({ show }) => {
   const inWatchlist = isInWatchlist(show.id);
   const totalEpisodes = show.seasons.reduce((acc, s) => acc + s.episodes.length, 0);
   const defaultVJ = show.vjTracks?.find((t) => t.isDefault) || show.vjTracks?.[0];
+  const isEnglishOriginal = show.language === 'English Original';
+  const vjDisplayLabel = isEnglishOriginal
+    ? 'Original English (English)'
+    : `${show.vjName || defaultVJ?.name || 'VJ Junior'} (${defaultVJ?.language || 'Luganda'})`;
+  const firstEpisodeDuration = show.seasons?.[0]?.episodes?.[0]?.duration || '';
   const ratingsCount = show.ratingsCount || 0;
   const hasRatings = ratingsCount > 0 && (show.rating5 || 0) > 0;
   const viewsCount = Math.max(0, Math.floor(show.viewsCount || 0));
@@ -107,10 +112,13 @@ export const TVShowCard: React.FC<TVShowCardProps> = ({ show }) => {
       <div className="p-3 sm:p-3.5 flex flex-col justify-between flex-1">
         <div>
           <div className="flex items-center justify-between gap-1 text-[11px] text-gray-400 mb-1">
-            <span className="text-red-400 font-semibold uppercase tracking-wider text-[10px]">
-              {show.genre}
+            <span className="text-red-400 font-semibold uppercase tracking-wider text-[10px] truncate">
+              {show.englishGenre || show.genre}
             </span>
-            <span>{show.year} · Series</span>
+            <span className="shrink-0">
+              {show.year}
+              {firstEpisodeDuration ? ` · ${firstEpisodeDuration}` : ' · Series'}
+            </span>
           </div>
 
           <h3
@@ -137,15 +145,13 @@ export const TVShowCard: React.FC<TVShowCardProps> = ({ show }) => {
           </div>
         </div>
 
-        {defaultVJ && (
-          <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[11px] text-gray-400">
-            <span className="flex items-center gap-1 text-gray-300">
-              <Volume2 className="w-3 h-3 text-red-500 shrink-0" />
-              <span className="truncate max-w-[130px]">{defaultVJ.name}</span>
-            </span>
-            <span className="text-[10px] text-gray-400">{show.ageRating}</span>
-          </div>
-        )}
+        <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between gap-1 text-[11px] text-gray-400">
+          <span className="flex items-center gap-1 text-gray-300 min-w-0">
+            <Volume2 className="w-3 h-3 text-red-500 shrink-0" />
+            <span className="truncate">{vjDisplayLabel}</span>
+          </span>
+          <span className="text-[10px] text-gray-400 shrink-0">{show.ageRating}</span>
+        </div>
       </div>
     </div>
   );

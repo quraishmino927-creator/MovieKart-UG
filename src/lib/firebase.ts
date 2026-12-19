@@ -1,6 +1,12 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  Firestore,
+  doc,
+  getDocFromServer,
+} from 'firebase/firestore';
 import { getStorage, ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 
 const firebaseConfig = {
@@ -13,6 +19,16 @@ const firebaseConfig = {
   measurementId: "G-XDK1TXKEXG"
 };
 
+function initFirestoreSafe(targetApp: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(targetApp, {
+      experimentalForceLongPolling: true,
+    });
+  } catch {
+    return getFirestore(targetApp);
+  }
+}
+
 const app = getApps().some((a) => a.name === '[DEFAULT]') ? getApp() : initializeApp(firebaseConfig);
 const adminApp = getApps().some((a) => a.name === 'admin')
   ? getApp('admin')
@@ -23,12 +39,12 @@ const inviteApp = getApps().some((a) => a.name === 'invite')
 
 // Viewer Firebase instances
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+export const db = initFirestoreSafe(app);
 export const storage = getStorage(app);
 
 // Isolated Admin Firebase instances
 export const adminAuth = getAuth(adminApp);
-export const adminDb = getFirestore(adminApp);
+export const adminDb = initFirestoreSafe(adminApp);
 export const adminStorage = getStorage(adminApp);
 
 // Isolated secondary Auth instance for inviting Poster accounts without signing Admin out
@@ -95,11 +111,22 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    // A permission-denied response proves Cloud Firestore is reachable and configured properly.
+    if (code === 'permission-denied') {
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore connection check deferred: waiting for network connection.');
     }
   }
 }

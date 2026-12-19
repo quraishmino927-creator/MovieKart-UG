@@ -350,6 +350,7 @@ interface MovieContextType {
     synopsis?: string;
     language?: MovieLanguage;
     englishGenre?: EnglishGenre;
+    vjName?: string;
   }) => Promise<void>;
   updateTVShow: (show: TVShow) => Promise<void>;
   deleteTVShow: (showId: string) => Promise<void>;
@@ -1214,6 +1215,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             englishGenre: (typeof data.englishGenre === 'string' && data.englishGenre.trim()
               ? data.englishGenre.trim()
               : undefined) as EnglishGenre | undefined,
+            vjName:
+              data.language === 'English Original'
+                ? 'Original English'
+                : (typeof data.vjName === 'string' && data.vjName.trim()) ||
+                  (Array.isArray(data.vjTracks) && (data.vjTracks[0] as VJTrack | undefined)?.name) ||
+                  '',
             vjTracks: Array.isArray(data.vjTracks) ? (data.vjTracks as VJTrack[]) : [],
             seasons: Array.isArray(data.seasons)
               ? (data.seasons as TVShow['seasons']).map((sn) => ({
@@ -3854,6 +3861,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     synopsis?: string;
     language?: MovieLanguage;
     englishGenre?: EnglishGenre;
+    vjName?: string;
   }) => {
     if (!isAdminAuthenticated) {
       const msg = 'auth/unauthenticated: Staff sign-in required to add TV episodes.';
@@ -3969,12 +3977,39 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (params.englishGenre) {
           updatePayload.englishGenre = params.englishGenre;
         }
+        if (params.language === 'English Original') {
+          updatePayload.vjName = 'Original English';
+          updatePayload.vjTracks = [
+            {
+              id: 'orig_en',
+              name: 'Original English',
+              language: 'English',
+              isDefault: true,
+              commentaryQuotes: []
+            }
+          ];
+        } else if (params.vjName && params.vjName.trim()) {
+          const cleanVj = params.vjName.trim();
+          updatePayload.vjName = cleanVj;
+          updatePayload.vjTracks = [
+            {
+              id: `vj_${cleanVj.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+              name: cleanVj,
+              language: 'Luganda',
+              isDefault: true,
+              commentaryQuotes: ['MovieKart UG Series!']
+            }
+          ];
+        }
         await updateDoc(doc(targetDb, 'tvshows', existingShow.id), updatePayload);
         showToast(`Saved Season ${params.seasonNumber} Ep ${params.episodeNumber} to "${existingShow.title}"`);
       } else {
         const showSummary = cleanDesc || `Series: ${normalizedTitle}`;
         const resolvedLanguage: MovieLanguage = params.language || 'VJ Luganda';
         const isEnglishShow = resolvedLanguage === 'English Original';
+        const resolvedVjName = isEnglishShow
+          ? 'Original English'
+          : (params.vjName || '').trim() || 'VJ Junior';
         const mappedGenre: Genre =
           params.englishGenre === 'Comedy'
             ? 'Comedy'
@@ -3993,6 +4028,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           title: normalizedTitle,
           genre: mappedGenre,
           language: resolvedLanguage,
+          vjName: resolvedVjName,
           ...(params.englishGenre ? { englishGenre: params.englishGenre } : {}),
           year: Number(params.year) || new Date().getFullYear(),
           rating: 0,
@@ -4023,8 +4059,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               ]
             : [
                 {
-                  id: 'vj_jun',
-                  name: 'VJ Junior',
+                  id: `vj_${resolvedVjName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+                  name: resolvedVjName,
                   language: 'Luganda',
                   isDefault: true,
                   commentaryQuotes: ['MovieKart UG Series!']
@@ -4089,6 +4125,30 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         year: Number(updatedShow.year) || new Date().getFullYear(),
         trailerUrl: (updatedShow.trailerUrl || '').trim(),
         language: updatedShow.language || 'VJ Luganda',
+        vjName:
+          updatedShow.language === 'English Original'
+            ? 'Original English'
+            : (updatedShow.vjName || updatedShow.vjTracks?.[0]?.name || 'VJ Junior').trim(),
+        vjTracks:
+          updatedShow.language === 'English Original'
+            ? [
+                {
+                  id: 'orig_en',
+                  name: 'Original English',
+                  language: 'English',
+                  isDefault: true,
+                  commentaryQuotes: []
+                }
+              ]
+            : [
+                {
+                  id: `vj_${((updatedShow.vjName || updatedShow.vjTracks?.[0]?.name || 'VJ Junior').trim()).toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+                  name: (updatedShow.vjName || updatedShow.vjTracks?.[0]?.name || 'VJ Junior').trim(),
+                  language: 'Luganda',
+                  isDefault: true,
+                  commentaryQuotes: ['MovieKart UG Series!']
+                }
+              ],
         ...(updatedShow.englishGenre ? { englishGenre: updatedShow.englishGenre } : {}),
         seasons: sanitizeSeasonsForFirestore(updatedShow.seasons || [], cleanPoster),
       });
