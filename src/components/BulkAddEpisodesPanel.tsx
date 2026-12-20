@@ -45,41 +45,54 @@ export function parseBulkEpisodeLines(
 ): ParsedBulkEpisode[] {
   const startNum = Math.max(1, Math.floor(Number(startingEpisodeNumber) || 1));
   const lines = (rawText || '').split(/\r?\n/);
-  const urlRegex = /(https?:\/\/[^\s"'<>|]+)/i;
+  const urlGlobalRegex = /https?:\/\/[^\s"'<>|,;]+/gi;
   const parsed: ParsedBulkEpisode[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
 
-    // Skip CSV header rows that don't contain any URL
-    const urlMatch = line.match(urlRegex);
-    if (!urlMatch?.[1]) continue;
+    // Extract EVERY link on the line (handles both 1-link-per-line and space/comma-separated pastes)
+    const matches = Array.from(line.matchAll(urlGlobalRegex));
+    if (matches.length === 0) continue;
 
-    // Clean trailing punctuation commonly copied from chats/CSV
-    const videoUrl = urlMatch[1].replace(/[),;]+$/, '').trim();
-    const epNum = startNum + parsed.length;
+    if (matches.length === 1) {
+      const m = matches[0];
+      const videoUrl = m[0].replace(/[),;]+$/, '').trim();
+      const epNum = startNum + parsed.length;
 
-    // Preserve explicit custom title before URL if provided; otherwise auto-title with chosen style
-    let labelPart = line.slice(0, urlMatch.index).trim();
-    labelPart = labelPart.replace(/[-–—:|,\t]+$/, '').replace(/^["']|["']$/g, '').trim();
+      let labelPart = line.slice(0, m.index ?? 0).trim();
+      labelPart = labelPart.replace(/[-–—:|,\t]+$/, '').replace(/^["']|["']$/g, '').trim();
 
-    if (labelPart.includes(',')) {
-      const cols = labelPart
-        .split(',')
-        .map((c) => c.trim().replace(/^["']|["']$/g, ''))
-        .filter(Boolean);
-      const textCol = cols.find((c) => !/^\d+$/.test(c));
-      labelPart = textCol || cols[0] || '';
+      if (labelPart.includes(',')) {
+        const cols = labelPart
+          .split(',')
+          .map((c) => c.trim().replace(/^["']|["']$/g, ''))
+          .filter(Boolean);
+        const textCol = cols.find((c) => !/^\d+$/.test(c));
+        labelPart = textCol || cols[0] || '';
+      }
+
+      const title = labelPart || formatAutoEpisodeTitle(epNum, titleStyle);
+      parsed.push({
+        episodeNumber: epNum,
+        title,
+        duration: defaultDuration.trim() || '45min',
+        videoUrl,
+      });
+    } else {
+      for (const m of matches) {
+        const videoUrl = m[0].replace(/[),;]+$/, '').trim();
+        if (!videoUrl) continue;
+        const epNum = startNum + parsed.length;
+        parsed.push({
+          episodeNumber: epNum,
+          title: formatAutoEpisodeTitle(epNum, titleStyle),
+          duration: defaultDuration.trim() || '45min',
+          videoUrl,
+        });
+      }
     }
-
-    const title = labelPart || formatAutoEpisodeTitle(epNum, titleStyle);
-    parsed.push({
-      episodeNumber: epNum,
-      title,
-      duration: defaultDuration.trim() || '45min',
-      videoUrl,
-    });
   }
 
   return parsed;

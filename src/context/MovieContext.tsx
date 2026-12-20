@@ -1242,11 +1242,15 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   '',
             vjTracks: Array.isArray(data.vjTracks) ? (data.vjTracks as VJTrack[]) : [],
             seasons: Array.isArray(data.seasons)
-              ? (data.seasons as TVShow['seasons']).map((sn) => ({
+              ? (data.seasons as TVShow['seasons']).map((sn) => {
+                  const normalizedSeasonNum = Number(sn.seasonNumber) || 1;
+                  return {
                   ...sn,
+                  seasonNumber: normalizedSeasonNum,
                   episodes: Array.isArray(sn.episodes)
                     ? sn.episodes.map((ep, idx) => {
                         const rawEp = ep as unknown as Record<string, unknown>;
+                        const normalizedEpNum = Number(ep.episodeNumber) || idx + 1;
                         const rawEpQual =
                           rawEp.qualities && typeof rawEp.qualities === 'object' && !Array.isArray(rawEp.qualities)
                             ? (rawEp.qualities as Record<string, unknown>)
@@ -1285,7 +1289,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                         const resolvedDl = hasExplicitQuals ? epDlMkv : epVideoUrl || undefined;
                         return {
                           ...ep,
-                          id: ep.id || `ep_${docSnap.id}_s${sn.seasonNumber}_${ep.episodeNumber || idx + 1}`,
+                          id: ep.id || `ep_${docSnap.id}_s${normalizedSeasonNum}_${normalizedEpNum}`,
+                          episodeNumber: normalizedEpNum,
                           thumbnailUrl: ep.thumbnailUrl || showPoster,
                           videoUrl: epVideoUrl,
                           qualities: {
@@ -1298,9 +1303,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                           link1080p: resolved1080,
                           downloadMkvUrl: resolvedDl,
                         };
-                      })
+                      }).sort((a, b) => a.episodeNumber - b.episodeNumber)
                     : [],
-                }))
+                  };
+                }).sort((a, b) => a.seasonNumber - b.seasonNumber)
               : [],
             trailerUrl: trailerUrl || undefined,
             hasEpisodeChunks: Boolean(data.hasEpisodeChunks),

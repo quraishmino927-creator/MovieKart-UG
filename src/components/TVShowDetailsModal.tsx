@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { CommentsSection } from './CommentsSection';
 import {
@@ -44,13 +44,37 @@ export const TVShowDetailsModal: React.FC = () => {
   const [selectedVJId, setSelectedVJId] = useState<string | undefined>(undefined);
   const [hoverRating, setHoverRating] = useState<number>(0);
   const [episodeSearch, setEpisodeSearch] = useState<string>('');
-  const [visibleEpisodeLimit, setVisibleEpisodeLimit] = useState<number>(50);
+
+  // Always default to Season 1 (or lowest available season) when opening a TV show
+  useEffect(() => {
+    if (!selectedShowForDetails) return;
+    const showSeasons = [...(selectedShowForDetails.seasons || [])].sort(
+      (a, b) => (Number(a.seasonNumber) || 0) - (Number(b.seasonNumber) || 0)
+    );
+    const hasSeason1 = showSeasons.some((s) => Number(s.seasonNumber) === 1);
+    const defaultNum = hasSeason1
+      ? 1
+      : showSeasons.length > 0
+        ? Number(showSeasons[0].seasonNumber) || 1
+        : 1;
+    setSelectedSeasonNumber(defaultNum);
+    setSelectedVJId(undefined);
+    setEpisodeSearch('');
+  }, [selectedShowForDetails?.id]);
 
   if (!selectedShowForDetails) return null;
 
   const show = selectedShowForDetails;
   const inWatchlist = isInWatchlist(show.id);
-  const seasons = show.seasons || [];
+  const seasons = [...(show.seasons || [])]
+    .map((s) => ({
+      ...s,
+      seasonNumber: Number(s.seasonNumber) || 1,
+      episodes: [...(s.episodes || [])].sort(
+        (a, b) => (Number(a.episodeNumber) || 0) - (Number(b.episodeNumber) || 0)
+      ),
+    }))
+    .sort((a, b) => a.seasonNumber - b.seasonNumber);
   const hasTrailer = Boolean(show.trailerUrl && show.trailerUrl.trim());
   const viewsCount = Math.max(0, Math.floor(show.viewsCount || 0));
   const ratingsCount = show.ratingsCount || 0;
@@ -59,7 +83,8 @@ export const TVShowDetailsModal: React.FC = () => {
   const userRatedScore = show.userRating;
 
   const currentSeason =
-    seasons.find((s) => s.seasonNumber === selectedSeasonNumber) || seasons[0] || {
+    seasons.find((s) => Number(s.seasonNumber) === Number(selectedSeasonNumber)) ||
+    seasons[0] || {
       seasonNumber: 1,
       title: 'Season 1',
       episodes: []
@@ -411,27 +436,28 @@ export const TVShowDetailsModal: React.FC = () => {
 
           {/* SEASONS & EPISODES */}
           <div className="pt-2">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-red-500" />
                 <h3 className="text-base sm:text-lg font-bold text-white font-['Outfit']">
-                  Episodes & Seasons
+                  Season {currentSeason.seasonNumber} - {currentSeason.episodes.length}{' '}
+                  {currentSeason.episodes.length === 1 ? 'Episode' : 'Episodes'}
                 </h3>
               </div>
 
               <div className="relative">
                 <select
-                  value={selectedSeasonNumber}
+                  value={currentSeason.seasonNumber}
                   onChange={(e) => {
                     setSelectedSeasonNumber(Number(e.target.value));
-                    setVisibleEpisodeLimit(50);
                   }}
                   aria-label="Select Season"
                   className="bg-[#181824] text-sm font-bold text-white border border-red-500/40 rounded-xl px-4 py-2 pr-8 appearance-none focus:outline-none focus:ring-1 focus:ring-red-500 cursor-pointer shadow-md"
                 >
                   {seasons.map((s) => (
                     <option key={s.seasonNumber} value={s.seasonNumber}>
-                      Season {s.seasonNumber} ({s.episodes.length} Episodes)
+                      Season {s.seasonNumber} - {s.episodes.length}{' '}
+                      {s.episodes.length === 1 ? 'Episode' : 'Episodes'}
                     </option>
                   ))}
                 </select>
@@ -449,7 +475,6 @@ export const TVShowDetailsModal: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSelectedSeasonNumber(s.seasonNumber);
-                        setVisibleEpisodeLimit(50);
                       }}
                       className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                         isActiveSeason
@@ -464,7 +489,7 @@ export const TVShowDetailsModal: React.FC = () => {
               </div>
             )}
 
-            {/* Search inside episodes (instant filtering across 1000+ episodes) */}
+            {/* Search inside episodes (instant filtering across ALL episodes) */}
             {currentSeason.episodes.length > 0 && (
               <div className="relative mb-3">
                 <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -473,7 +498,6 @@ export const TVShowDetailsModal: React.FC = () => {
                   value={episodeSearch}
                   onChange={(e) => {
                     setEpisodeSearch(e.target.value);
-                    setVisibleEpisodeLimit(50);
                   }}
                   placeholder="Search Episode..."
                   className="w-full bg-[#181824] text-white pl-9 pr-9 py-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] text-xs sm:text-sm"
@@ -502,19 +526,20 @@ export const TVShowDetailsModal: React.FC = () => {
                       (ep.title || '').toLowerCase().includes(q)
                   )
                 : currentSeason.episodes;
-              const displayedEpisodes = filteredEpisodes.slice(0, visibleEpisodeLimit);
 
               if (filteredEpisodes.length === 0) {
                 return (
                   <p className="text-xs sm:text-sm text-gray-400 text-center py-6 bg-[#14141c] rounded-2xl border border-white/5">
-                    No episodes match &quot;{episodeSearch}&quot;.
+                    {currentSeason.episodes.length === 0
+                      ? `No episodes added to Season ${currentSeason.seasonNumber} yet.`
+                      : `No episodes match "${episodeSearch}".`}
                   </p>
                 );
               }
 
               return (
                 <div className="space-y-3 max-h-[620px] overflow-y-auto pr-1">
-                  {displayedEpisodes.map((ep) => {
+                  {filteredEpisodes.map((ep, epIdx) => {
                     const epDownload = getDownloadStatus(ep.id);
                     const isDownloaded = Boolean(epDownload?.status === 'completed' && epDownload?.hasLocalBlob);
                     const isDownloading = epDownload?.status === 'downloading';
@@ -522,7 +547,7 @@ export const TVShowDetailsModal: React.FC = () => {
 
                     return (
                   <div
-                    key={ep.id}
+                    key={`${currentSeason.seasonNumber}-${ep.id}-${ep.episodeNumber}-${epIdx}`}
                     onClick={() => handlePlayEp(ep)}
                     className={`group flex flex-col sm:flex-row items-start sm:items-center gap-3.5 p-3 rounded-2xl bg-[#14141c] hover:bg-[#1a1a24] border transition-all cursor-pointer shadow-sm hover:shadow-md ${
                       isLastWatched
@@ -554,7 +579,9 @@ export const TVShowDetailsModal: React.FC = () => {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <h4 className="font-bold text-sm text-white group-hover:text-red-400 transition-colors truncate font-['Outfit']">
-                          Ep {ep.episodeNumber} - {ep.duration} · {ep.title}
+                          {ep.title && ep.title.trim().toLowerCase() !== `episode ${ep.episodeNumber}`
+                            ? `Episode ${ep.episodeNumber} · ${ep.title}`
+                            : `Episode ${ep.episodeNumber}`}
                         </h4>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {isLastWatched && (
@@ -562,12 +589,14 @@ export const TVShowDetailsModal: React.FC = () => {
                               Last Watched
                             </span>
                           )}
-                          <span className="sm:hidden text-xs text-gray-400 font-mono">{ep.duration}</span>
+                          <span className="text-xs text-gray-400 font-mono">{ep.duration}</span>
                         </div>
                       </div>
-                      <p className="text-xs text-gray-400 line-clamp-2 mt-1 leading-relaxed">
-                        {ep.synopsis}
-                      </p>
+                      {ep.synopsis && (
+                        <p className="text-xs text-gray-400 line-clamp-2 mt-1 leading-relaxed">
+                          {ep.synopsis}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
@@ -617,16 +646,6 @@ export const TVShowDetailsModal: React.FC = () => {
                   </div>
                 );
               })}
-
-                  {filteredEpisodes.length > visibleEpisodeLimit && (
-                    <button
-                      type="button"
-                      onClick={() => setVisibleEpisodeLimit((prev) => prev + 100)}
-                      className="w-full py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs sm:text-sm font-bold text-gray-200 cursor-pointer transition-colors"
-                    >
-                      Load More Episodes ({filteredEpisodes.length - visibleEpisodeLimit} remaining)
-                    </button>
-                  )}
                 </div>
               );
             })()}
