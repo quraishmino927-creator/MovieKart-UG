@@ -362,6 +362,8 @@ export interface TVShow {
   vjTracks: VJTrack[];
   seasonsCount?: number;
   seasons: Season[];
+  hasEpisodeChunks?: boolean;
+  totalEpisodesCount?: number;
   trailerUrl?: string;
   viewsCount?: number;
   rating5?: number;

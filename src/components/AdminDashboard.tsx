@@ -57,6 +57,7 @@ import {
   Ticket,
   Copy,
   Check,
+  Zap,
 } from 'lucide-react';
 import {
   Movie,
@@ -77,6 +78,7 @@ import {
   VoucherPlanId,
   VOUCHER_PLANS
 } from '../types';
+import { BulkAddEpisodesPanel, ParsedBulkEpisode } from './BulkAddEpisodesPanel';
 
 function formatRealError(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -528,6 +530,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     updatePremiere,
     deletePremiere,
     addEpisodeToShow,
+    bulkAddEpisodesToShow,
     updateTVShow,
     deleteTVShow,
     liveChannels,
@@ -618,6 +621,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [editingTVShow, setEditingTVShow] = useState<TVShow | null>(null);
   const [editingEpisodeKey, setEditingEpisodeKey] = useState<string>('__new__');
+  const [tvModalMode, setTvModalMode] = useState<'single' | 'bulk'>('single');
   const [editingMusicVideo, setEditingMusicVideo] = useState<MusicVideo | null>(null);
   const [isAddTVShowModalOpen, setIsAddTVShowModalOpen] = useState(false);
   const [isLiveTVModalOpen, setIsLiveTVModalOpen] = useState(false);
@@ -1316,6 +1320,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     setMovieSaveError('');
     setTvSaveError('');
     setShowMovieExtras(false);
+    setTvModalMode('single');
     setAddContentType(initialType);
     setIsAddMovieModalOpen(true);
   };
@@ -1326,9 +1331,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     ).length;
   };
 
-  const handleOpenAddTVShow = (prefillShow?: TVShow) => {
-    setEditingTVShow(null);
+  const handleOpenAddTVShow = (prefillShow?: TVShow, initialMode: 'single' | 'bulk' = 'single') => {
+    setEditingTVShow(prefillShow && initialMode === 'bulk' ? prefillShow : null);
     setEditingEpisodeKey('__new__');
+    setTvModalMode(initialMode);
     setTvFieldErrors({});
     setTvSaveError('');
     if (prefillShow) {
@@ -1360,6 +1366,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     const targetEp = ep || targetSeason?.episodes?.[0];
     setEditingTVShow(show);
     setEditingEpisodeKey(targetEp ? `${targetSeasonNum}:${targetEp.episodeNumber}` : '__new__');
+    setTvModalMode('single');
     setTvFieldErrors({});
     setTvSaveError('');
 
@@ -1847,6 +1854,279 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       setSavingMovie(false);
     }
   };
+
+  const activeBulkTargetShow =
+    editingTVShow ||
+    tvShows.find(
+      (s) => s.title.trim().toLowerCase() === tvShowForm.title.trim().toLowerCase()
+    ) ||
+    null;
+
+  const handleBulkSaveEpisodes = async (params: {
+    seasonNumber: number;
+    episodes: ParsedBulkEpisode[];
+  }): Promise<number> => {
+    setTvSaveError('');
+    const title = (activeBulkTargetShow?.title || tvShowForm.title || '').trim();
+    const poster = (
+      tvShowForm.poster ||
+      activeBulkTargetShow?.poster ||
+      activeBulkTargetShow?.posterUrl ||
+      ''
+    ).trim();
+
+    if (!title) {
+      setTvFieldErrors((prev) => ({ ...prev, title: true }));
+      const msg = 'TV Show Title is required before creating episodes.';
+      setTvSaveError(msg);
+      throw new Error(msg);
+    }
+    if (!activeBulkTargetShow && !poster) {
+      setTvFieldErrors((prev) => ({ ...prev, poster: true }));
+      const msg = 'Poster URL is required when creating a new TV Show.';
+      setTvSaveError(msg);
+      throw new Error(msg);
+    }
+
+    const res = await bulkAddEpisodesToShow({
+      showId: activeBulkTargetShow?.id,
+      showTitle: title,
+      posterUrl: poster,
+      year: Number(tvShowForm.year) || new Date().getFullYear(),
+      description: tvShowForm.synopsis || activeBulkTargetShow?.description || '',
+      trailerUrl: tvShowForm.trailerUrl || activeBulkTargetShow?.trailerUrl || '',
+      language: tvShowForm.language,
+      englishGenre: tvShowForm.englishGenre,
+      vjName: tvShowForm.language === 'VJ Luganda' ? tvShowForm.vjName : undefined,
+      seasonNumber: params.seasonNumber,
+      episodes: params.episodes,
+    });
+    return res.count;
+  };
+
+  const handleBulkEditSingleEpisode = (seasonNum: number, ep: Episode) => {
+    if (!activeBulkTargetShow) return;
+    setIsAddMovieModalOpen(false);
+    handleOpenEditTVShow(activeBulkTargetShow, seasonNum, ep);
+  };
+
+  const handleBulkDeleteSingleEpisode = async (seasonNum: number, ep: Episode) => {
+    if (!activeBulkTargetShow) return;
+    if (!window.confirm(`Delete Season ${seasonNum} Episode ${ep.episodeNumber} ("${ep.title}")?`)) {
+      return;
+    }
+    const nextSeasons = activeBulkTargetShow.seasons
+      .map((s) =>
+        s.seasonNumber === seasonNum
+          ? {
+              ...s,
+              episodes: s.episodes.filter(
+                (item) => item.id !== ep.id && item.episodeNumber !== ep.episodeNumber
+              ),
+            }
+          : s
+      )
+      .filter((s) => s.episodes.length > 0);
+    await updateTVShow({ ...activeBulkTargetShow, seasons: nextSeasons });
+  };
+
+  const renderTVModeToggle = () => (
+    <div className="grid grid-cols-2 gap-2 mb-4 p-1 rounded-xl bg-[#181822] border border-white/10">
+      <button
+        type="button"
+        onClick={() => {
+          setTvModalMode('single');
+          setTvSaveError('');
+        }}
+        className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+          tvModalMode === 'single'
+            ? 'bg-[#E50914] text-white shadow-md shadow-red-600/20'
+            : 'text-gray-300 hover:text-white hover:bg-white/5'
+        }`}
+      >
+        <Plus className="w-3.5 h-3.5" />
+        <span>+ Add Single Episode</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setTvModalMode('bulk');
+          setTvSaveError('');
+        }}
+        className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+          tvModalMode === 'bulk'
+            ? 'bg-amber-500 text-black shadow-md shadow-amber-500/20'
+            : 'text-amber-300 hover:text-amber-200 hover:bg-amber-500/10'
+        }`}
+      >
+        <Zap className="w-3.5 h-3.5" />
+        <span>⚡ Bulk Add Episodes</span>
+      </button>
+    </div>
+  );
+
+  const renderBulkTVSection = () => (
+    <div className="space-y-3.5 text-xs">
+      {tvSaveError && (
+        <div className="p-3 rounded-xl bg-red-950/60 border border-red-500 text-red-200 text-xs font-semibold flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <span>{tvSaveError}</span>
+        </div>
+      )}
+
+      {/* Show Metadata (needed when creating a new show; editable for existing shows) */}
+      <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="sm:col-span-2">
+            <label className="block text-gray-300 font-semibold mb-1">
+              TV Show Title <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              value={tvShowForm.title}
+              onChange={(e) => {
+                setTvFieldErrors((prev) => ({ ...prev, title: false }));
+                setTvShowForm({ ...tvShowForm, title: e.target.value });
+              }}
+              placeholder="e.g. Kampala Nights (or match existing show title)"
+              className={`w-full bg-black/50 text-white p-2 rounded-lg border focus:outline-none ${
+                tvFieldErrors.title
+                  ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                  : 'border-white/10 focus:border-[#E50914]'
+              }`}
+            />
+          </div>
+          <div>
+            <label className="block text-gray-300 font-semibold mb-1">Year</label>
+            <input
+              type="number"
+              value={tvShowForm.year}
+              onChange={(e) =>
+                setTvShowForm({ ...tvShowForm, year: Number(e.target.value) })
+              }
+              className="w-full bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914]"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-gray-300 font-semibold mb-1">
+            Poster URL {!activeBulkTargetShow && <span className="text-red-500">*</span>}
+            {activeBulkTargetShow && (
+              <span className="text-emerald-400 font-normal ml-1.5">
+                (Matched existing show — {activeBulkTargetShow.totalEpisodesCount ?? activeBulkTargetShow.seasons.reduce((acc, s) => acc + s.episodes.length, 0)} episodes)
+              </span>
+            )}
+          </label>
+          <input
+            type="url"
+            value={tvShowForm.poster}
+            onChange={(e) => {
+              setTvFieldErrors((prev) => ({ ...prev, poster: false }));
+              setTvShowForm({ ...tvShowForm, poster: e.target.value });
+            }}
+            placeholder={
+              activeBulkTargetShow
+                ? 'Optional — keeps existing poster'
+                : 'https://... (required for new TV Show)'
+            }
+            className={`w-full bg-black/50 text-white p-2 rounded-lg border focus:outline-none ${
+              tvFieldErrors.poster
+                ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
+                : 'border-white/10 focus:border-[#E50914]'
+            }`}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-gray-300 font-semibold mb-1">
+              Language <span className="text-red-500">*</span>
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['English Original', 'VJ Luganda'] as MovieLanguage[]).map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setTvShowForm({ ...tvShowForm, language: lang })}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                    tvShowForm.language === lang
+                      ? 'bg-[#E50914] text-white border-[#E50914]'
+                      : 'bg-black/40 text-gray-300 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {lang}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="block text-gray-300 font-semibold mb-1">Genre</label>
+            <select
+              value={tvShowForm.englishGenre}
+              onChange={(e) =>
+                setTvShowForm({
+                  ...tvShowForm,
+                  englishGenre: e.target.value as EnglishGenre,
+                })
+              }
+              className="w-full bg-black/50 text-white p-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] text-[11px] font-semibold"
+            >
+              {ENGLISH_GENRE_ROWS.map((row) => (
+                <option key={row.value} value={row.value}>
+                  {row.value}
+                </option>
+              ))}
+            </select>
+          </div>
+          {tvShowForm.language === 'VJ Luganda' && (
+            <div className="sm:col-span-2">
+              <label className="block text-gray-300 font-semibold mb-1">
+                VJ Name <span className="text-red-500">*</span>
+              </label>
+              <select
+                value={tvShowForm.vjName}
+                onChange={(e) => setTvShowForm({ ...tvShowForm, vjName: e.target.value })}
+                className="w-full bg-black/50 text-white p-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-[#E50914] text-[11px] font-semibold"
+              >
+                {NAMED_VJS.map((vj) => (
+                  <option key={vj} value={vj}>
+                    {vj}
+                  </option>
+                ))}
+                <option value="Other VJs">Other VJs</option>
+              </select>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <BulkAddEpisodesPanel
+        existingShow={activeBulkTargetShow}
+        showTitle={tvShowForm.title}
+        posterUrl={tvShowForm.poster}
+        onSaveBulk={handleBulkSaveEpisodes}
+        onEditSingleEpisode={handleBulkEditSingleEpisode}
+        onDeleteSingleEpisode={handleBulkDeleteSingleEpisode}
+      />
+
+      <div className="flex justify-end pt-2 border-t border-white/10">
+        <button
+          type="button"
+          onClick={() => {
+            setIsAddTVShowModalOpen(false);
+            setIsAddMovieModalOpen(false);
+            setEditingTVShow(null);
+            setEditingEpisodeKey('__new__');
+            setTvModalMode('single');
+          }}
+          className="px-5 py-2 bg-white/5 hover:bg-white/10 text-gray-200 rounded-xl font-semibold cursor-pointer"
+        >
+          Done / Close
+        </button>
+      </div>
+    </div>
+  );
 
   const handleSaveTVShow = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2515,11 +2795,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                                   <Edit3 className="w-3.5 h-3.5" />
                                 </button>
                                 <button
-                                  onClick={() => handleOpenAddTVShow(s)}
+                                  onClick={() => handleOpenAddTVShow(s, 'single')}
                                   className="p-1.5 rounded-lg bg-red-950/40 text-red-400 border border-red-500/30 hover:bg-red-900/60 cursor-pointer"
                                   title="Add Episode"
                                 >
                                   <Plus className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleOpenAddTVShow(s, 'bulk')}
+                                  className="p-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer"
+                                  title="Bulk Add Episodes"
+                                >
+                                  <Zap className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   onClick={() => {
@@ -3100,11 +3387,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                             </button>
 
                             <button
-                              onClick={() => handleOpenAddTVShow(s)}
+                              onClick={() => handleOpenAddTVShow(s, 'single')}
                               className="p-1.5 rounded-lg bg-red-950/40 text-red-400 border border-red-500/30 hover:bg-red-900/60 cursor-pointer"
                               title="Add Next Episode"
                             >
                               <Plus className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              onClick={() => handleOpenAddTVShow(s, 'bulk')}
+                              className="p-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer"
+                              title="Bulk Add Episodes"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
                             </button>
 
                             <button
@@ -4244,7 +4539,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       {/* FORM MODAL 1: ADD CONTENT (Type: Movie / TV / Music Video) OR EDIT MOVIE / MUSIC VIDEO */}
       {isAddMovieModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
-          <div className="relative w-full max-w-2xl bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8">
+          <div
+            className={`relative w-full bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8 ${
+              addContentType === 'tv' && tvModalMode === 'bulk' ? 'max-w-3xl' : 'max-w-2xl'
+            }`}
+          >
             <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-4">
               <h3 className="text-lg font-bold text-white font-['Outfit']">
                 {editingMovie
@@ -4561,6 +4860,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </div>
               </form>
             ) : addContentType === 'tv' ? (
+              <div>
+                {renderTVModeToggle()}
+                {tvModalMode === 'bulk' ? (
+                  renderBulkTVSection()
+                ) : (
               <form noValidate onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
                 {tvSaveError && (
                   <div className="p-3 rounded-xl bg-red-950/60 border border-red-500 text-red-200 text-xs font-semibold flex items-start gap-2">
@@ -4928,6 +5232,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   </div>
                 </div>
               </form>
+                )}
+              </div>
             ) : (
             <form noValidate onSubmit={handleSaveMovie} className="space-y-4 text-xs">
               {movieSaveError && (
@@ -5411,7 +5717,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       {/* FORM MODAL 2: ADD / EDIT TV SHOW & EPISODE */}
       {isAddTVShowModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
-          <div className="relative w-full max-w-xl bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8">
+          <div
+            className={`relative w-full bg-[#121218] border border-white/10 rounded-3xl p-6 shadow-2xl my-8 ${
+              tvModalMode === 'bulk' ? 'max-w-3xl' : 'max-w-xl'
+            }`}
+          >
             <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-4">
               <div className="flex items-center gap-2">
                 <Tv className="w-5 h-5 text-[#E50914]" />
@@ -5424,6 +5734,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   setIsAddTVShowModalOpen(false);
                   setEditingTVShow(null);
                   setEditingEpisodeKey('__new__');
+                  setTvModalMode('single');
                 }}
                 className="p-1 rounded-lg text-gray-400 hover:text-white cursor-pointer"
               >
@@ -5431,6 +5742,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               </button>
             </div>
 
+            {renderTVModeToggle()}
+
+            {tvModalMode === 'bulk' ? (
+              renderBulkTVSection()
+            ) : (
             <form noValidate onSubmit={handleSaveTVShow} className="space-y-3.5 text-xs">
               {tvSaveError && (
                 <div className="p-3 rounded-xl bg-red-950/60 border border-red-500 text-red-200 text-xs font-semibold flex items-start gap-2">
@@ -5890,6 +6206,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

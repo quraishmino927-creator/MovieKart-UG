@@ -13,7 +13,8 @@ import {
   Layers,
   ChevronDown,
   Eye,
-  LogIn
+  LogIn,
+  Search
 } from 'lucide-react';
 import { Episode } from '../types';
 
@@ -42,6 +43,8 @@ export const TVShowDetailsModal: React.FC = () => {
   const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(1);
   const [selectedVJId, setSelectedVJId] = useState<string | undefined>(undefined);
   const [hoverRating, setHoverRating] = useState<number>(0);
+  const [episodeSearch, setEpisodeSearch] = useState<string>('');
+  const [visibleEpisodeLimit, setVisibleEpisodeLimit] = useState<number>(50);
 
   if (!selectedShowForDetails) return null;
 
@@ -419,7 +422,10 @@ export const TVShowDetailsModal: React.FC = () => {
               <div className="relative">
                 <select
                   value={selectedSeasonNumber}
-                  onChange={(e) => setSelectedSeasonNumber(Number(e.target.value))}
+                  onChange={(e) => {
+                    setSelectedSeasonNumber(Number(e.target.value));
+                    setVisibleEpisodeLimit(50);
+                  }}
                   aria-label="Select Season"
                   className="bg-[#181824] text-sm font-bold text-white border border-red-500/40 rounded-xl px-4 py-2 pr-8 appearance-none focus:outline-none focus:ring-1 focus:ring-red-500 cursor-pointer shadow-md"
                 >
@@ -441,7 +447,10 @@ export const TVShowDetailsModal: React.FC = () => {
                     <button
                       key={s.seasonNumber}
                       type="button"
-                      onClick={() => setSelectedSeasonNumber(s.seasonNumber)}
+                      onClick={() => {
+                        setSelectedSeasonNumber(s.seasonNumber);
+                        setVisibleEpisodeLimit(50);
+                      }}
                       className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                         isActiveSeason
                           ? 'bg-[#E50914] text-white border-[#E50914] shadow-md shadow-red-600/30'
@@ -455,14 +464,63 @@ export const TVShowDetailsModal: React.FC = () => {
               </div>
             )}
 
-            <div className="space-y-3">
-              {currentSeason.episodes.map((ep) => {
-                const epDownload = getDownloadStatus(ep.id);
-                const isDownloaded = Boolean(epDownload?.status === 'completed' && epDownload?.hasLocalBlob);
-                const isDownloading = epDownload?.status === 'downloading';
-                const isLastWatched = lastWatchedRef?.episode.id === ep.id;
+            {/* Search inside episodes (instant filtering across 1000+ episodes) */}
+            {currentSeason.episodes.length > 0 && (
+              <div className="relative mb-3">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={episodeSearch}
+                  onChange={(e) => {
+                    setEpisodeSearch(e.target.value);
+                    setVisibleEpisodeLimit(50);
+                  }}
+                  placeholder="Search Episode..."
+                  className="w-full bg-[#181824] text-white pl-9 pr-9 py-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] text-xs sm:text-sm"
+                />
+                {episodeSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeSearch('')}
+                    aria-label="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
 
+            {(() => {
+              const q = episodeSearch.trim().toLowerCase();
+              const filteredEpisodes = q
+                ? currentSeason.episodes.filter(
+                    (ep) =>
+                      `ep ${ep.episodeNumber}`.includes(q) ||
+                      `episode ${ep.episodeNumber}`.includes(q) ||
+                      String(ep.episodeNumber).includes(q) ||
+                      (ep.title || '').toLowerCase().includes(q)
+                  )
+                : currentSeason.episodes;
+              const displayedEpisodes = filteredEpisodes.slice(0, visibleEpisodeLimit);
+
+              if (filteredEpisodes.length === 0) {
                 return (
+                  <p className="text-xs sm:text-sm text-gray-400 text-center py-6 bg-[#14141c] rounded-2xl border border-white/5">
+                    No episodes match &quot;{episodeSearch}&quot;.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="space-y-3 max-h-[620px] overflow-y-auto pr-1">
+                  {displayedEpisodes.map((ep) => {
+                    const epDownload = getDownloadStatus(ep.id);
+                    const isDownloaded = Boolean(epDownload?.status === 'completed' && epDownload?.hasLocalBlob);
+                    const isDownloading = epDownload?.status === 'downloading';
+                    const isLastWatched = lastWatchedRef?.episode.id === ep.id;
+
+                    return (
                   <div
                     key={ep.id}
                     onClick={() => handlePlayEp(ep)}
@@ -559,7 +617,19 @@ export const TVShowDetailsModal: React.FC = () => {
                   </div>
                 );
               })}
-            </div>
+
+                  {filteredEpisodes.length > visibleEpisodeLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleEpisodeLimit((prev) => prev + 100)}
+                      className="w-full py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs sm:text-sm font-bold text-gray-200 cursor-pointer transition-colors"
+                    >
+                      Load More Episodes ({filteredEpisodes.length - visibleEpisodeLimit} remaining)
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* REAL FIREBASE COMMENTS SECTION */}

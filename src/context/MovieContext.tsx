@@ -57,6 +57,7 @@ import {
 import {
   Movie,
   TVShow,
+  Season,
   Episode,
   Genre,
   MovieLanguage,
@@ -352,6 +353,24 @@ interface MovieContextType {
     englishGenre?: EnglishGenre;
     vjName?: string;
   }) => Promise<void>;
+  bulkAddEpisodesToShow: (params: {
+    showId?: string;
+    showTitle: string;
+    posterUrl?: string;
+    year?: number;
+    description?: string;
+    trailerUrl?: string;
+    language?: MovieLanguage;
+    englishGenre?: EnglishGenre;
+    vjName?: string;
+    seasonNumber: number;
+    episodes: Array<{
+      episodeNumber: number;
+      title: string;
+      duration?: string;
+      videoUrl: string;
+    }>;
+  }) => Promise<{ showId: string; count: number }>;
   updateTVShow: (show: TVShow) => Promise<void>;
   deleteTVShow: (showId: string) => Promise<void>;
   openLiveChannel: (channel: LiveTVChannel) => void;
@@ -1279,6 +1298,11 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                 }))
               : [],
             trailerUrl: trailerUrl || undefined,
+            hasEpisodeChunks: Boolean(data.hasEpisodeChunks),
+            totalEpisodesCount:
+              typeof data.totalEpisodesCount === 'number' && data.totalEpisodesCount > 0
+                ? Math.floor(data.totalEpisodesCount)
+                : undefined,
             viewsCount: realViewsCount,
             createdAt: parseTimestampMs(data.createdAt),
             createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
@@ -1292,6 +1316,83 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           return loadedShows.find((s) => s.id === prev.id) || prev;
         });
         setTvShowsLoading(false);
+
+        // Transparently hydrate overflow episode chunks for very large series (>850KB)
+        const chunkedShows = loadedShows.filter((s) => s.hasEpisodeChunks);
+        if (chunkedShows.length > 0) {
+          Promise.all(
+            chunkedShows.map(async (show) => {
+              try {
+                const chunkSnap = await getDocs(collection(db, 'tvshows', show.id, 'episodeChunks'));
+                if (chunkSnap.empty) return null;
+                const extraEpisodesBySeason = new Map<number, Episode[]>();
+                const sortedDocs = [...chunkSnap.docs].sort((a, b) =>
+                  a.id.localeCompare(b.id, undefined, { numeric: true })
+                );
+                for (const d of sortedDocs) {
+                  const payload = d.data() as { seasonNumber?: number; episodes?: Episode[] };
+                  const sNum = Number(payload.seasonNumber) || 1;
+                  const eps = Array.isArray(payload.episodes) ? payload.episodes : [];
+                  if (!extraEpisodesBySeason.has(sNum)) {
+                    extraEpisodesBySeason.set(sNum, []);
+                  }
+                  extraEpisodesBySeason.get(sNum)!.push(
+                    ...eps.map((ep, idx) => ({
+                      ...ep,
+                      id: ep.id || `ep_${show.id}_s${sNum}_${ep.episodeNumber || idx + 1}`,
+                      thumbnailUrl: ep.thumbnailUrl || show.posterUrl,
+                      videoUrl: ep.videoUrl || '',
+                      qualities: ep.qualities || { '480p': '', '720p': '', '1080p': '' },
+                      synopsis: ep.synopsis || '',
+                      fileSizeMb: Number(ep.fileSizeMb) || 240,
+                    }))
+                  );
+                }
+                const mergedSeasonsMap = new Map<number, Season>();
+                for (const sn of show.seasons || []) {
+                  mergedSeasonsMap.set(sn.seasonNumber, {
+                    ...sn,
+                    episodes: [...(sn.episodes || [])],
+                  });
+                }
+                for (const [sNum, extraEps] of extraEpisodesBySeason.entries()) {
+                  const target = mergedSeasonsMap.get(sNum) || {
+                    seasonNumber: sNum,
+                    title: `Season ${sNum}`,
+                    episodes: [],
+                  };
+                  const epByNum = new Map<number, Episode>();
+                  for (const e of target.episodes) epByNum.set(e.episodeNumber, e);
+                  for (const e of extraEps) epByNum.set(e.episodeNumber, e);
+                  target.episodes = Array.from(epByNum.values()).sort(
+                    (a, b) => a.episodeNumber - b.episodeNumber
+                  );
+                  mergedSeasonsMap.set(sNum, target);
+                }
+                return {
+                  showId: show.id,
+                  seasons: Array.from(mergedSeasonsMap.values()).sort(
+                    (a, b) => a.seasonNumber - b.seasonNumber
+                  ),
+                };
+              } catch {
+                return null;
+              }
+            })
+          ).then((results) => {
+            const updates = results.filter(Boolean) as Array<{ showId: string; seasons: Season[] }>;
+            if (updates.length === 0) return;
+            const updateMap = new Map(updates.map((u) => [u.showId, u.seasons]));
+            setTvShows((prev) =>
+              prev.map((s) => (updateMap.has(s.id) ? { ...s, seasons: updateMap.get(s.id)! } : s))
+            );
+            setSelectedShowForDetails((prev) =>
+              prev && updateMap.has(prev.id)
+                ? { ...prev, seasons: updateMap.get(prev.id)! }
+                : prev
+            );
+          });
+        }
       },
       (error) => {
         const info = buildFirestoreErrorInfo(error, OperationType.LIST, 'tvshows');
@@ -4092,6 +4193,326 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   };
 
+  // Compact single-write bulk episode uploader with automatic chunking beyond Firestore's 1MB doc limit
+  const bulkAddEpisodesToShow = async (params: {
+    showId?: string;
+    showTitle: string;
+    posterUrl?: string;
+    year?: number;
+    description?: string;
+    trailerUrl?: string;
+    language?: MovieLanguage;
+    englishGenre?: EnglishGenre;
+    vjName?: string;
+    seasonNumber: number;
+    episodes: Array<{
+      episodeNumber: number;
+      title: string;
+      duration?: string;
+      videoUrl: string;
+    }>;
+  }): Promise<{ showId: string; count: number }> => {
+    if (!isAdminAuthenticated) {
+      const msg = 'auth/unauthenticated: Staff sign-in required to bulk add episodes.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    const normalizedTitle = params.showTitle.trim();
+    const cleanPoster = (params.posterUrl || '').trim();
+    const cleanDesc = (params.description || '').trim();
+    const seasonNum = Math.max(1, Number(params.seasonNumber) || 1);
+    const validEpisodes = params.episodes.filter((ep) => ep.videoUrl && ep.videoUrl.trim());
+
+    if (!normalizedTitle || validEpisodes.length === 0) {
+      const msg = 'validation/missing-fields: TV Show Title and at least one episode link are required.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    const existingShow = params.showId
+      ? tvShows.find((s) => s.id === params.showId)
+      : tvShows.find((s) => s.title.toLowerCase() === normalizedTitle.toLowerCase());
+
+    if (!existingShow && !cleanPoster) {
+      const msg = 'validation/missing-fields: Poster URL is required when creating a new TV Show.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    if (existingShow && adminRole === 'Poster' && !isOwnedByCurrentStaff(existingShow)) {
+      const msg = 'permission-denied: Posters can only edit TV Shows they posted.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    const targetDb = adminAuth.currentUser ? adminDb : db;
+    const authorUid = adminAuth.currentUser?.uid || staffEmail || 'staff';
+    const authorEmail = staffEmail || adminAuth.currentUser?.email?.toLowerCase() || '';
+    const stamp = Date.now();
+
+    const compactNewEps = validEpisodes.map((ep, idx) => ({
+      id: `ep_${stamp}_${seasonNum}_${ep.episodeNumber || idx + 1}_${idx}`,
+      episodeNumber: Number(ep.episodeNumber) || idx + 1,
+      title: (ep.title || `Episode ${Number(ep.episodeNumber) || idx + 1}`).trim(),
+      duration: (ep.duration || '45min').trim(),
+      videoUrl: ep.videoUrl.trim(),
+    }));
+
+    const compactExistingSeasons = (existingShow?.seasons || []).map((s) => ({
+      seasonNumber: Number(s.seasonNumber) || 1,
+      title: s.title || `Season ${Number(s.seasonNumber) || 1}`,
+      episodes: (s.episodes || []).map((e) => {
+        const hasExtraQuals = Boolean(e.link480p || e.link720p || e.link1080p || e.downloadMkvUrl);
+        if (hasExtraQuals) {
+          return {
+            id: e.id,
+            episodeNumber: Number(e.episodeNumber) || 1,
+            title: (e.title || '').trim(),
+            duration: (e.duration || '45min').trim(),
+            thumbnailUrl: e.thumbnailUrl || '',
+            videoUrl: (e.videoUrl || '').trim(),
+            qualities: {
+              '480p': (e.link480p || e.qualities?.['480p'] || '').trim(),
+              '720p': (e.link720p || e.qualities?.['720p'] || '').trim(),
+              '1080p': (e.link1080p || e.qualities?.['1080p'] || '').trim(),
+            },
+            link480p: (e.link480p || '').trim(),
+            link720p: (e.link720p || '').trim(),
+            link1080p: (e.link1080p || '').trim(),
+            downloadMkvUrl: (e.downloadMkvUrl || '').trim(),
+            synopsis: (e.synopsis || '').trim(),
+            fileSizeMb: Number(e.fileSizeMb) || 240,
+          };
+        }
+        return {
+          id: e.id,
+          episodeNumber: Number(e.episodeNumber) || 1,
+          title: (e.title || '').trim(),
+          duration: (e.duration || '45min').trim(),
+          videoUrl: (e.videoUrl || '').trim(),
+        };
+      }),
+    }));
+
+    const seasonIdx = compactExistingSeasons.findIndex((s) => s.seasonNumber === seasonNum);
+    if (seasonIdx >= 0) {
+      const epMap = new Map<number, (typeof compactExistingSeasons)[number]['episodes'][number]>();
+      for (const e of compactExistingSeasons[seasonIdx].episodes) epMap.set(e.episodeNumber, e);
+      for (const e of compactNewEps) epMap.set(e.episodeNumber, e);
+      compactExistingSeasons[seasonIdx].episodes = Array.from(epMap.values()).sort(
+        (a, b) => a.episodeNumber - b.episodeNumber
+      );
+    } else {
+      compactExistingSeasons.push({
+        seasonNumber: seasonNum,
+        title: `Season ${seasonNum}`,
+        episodes: [...compactNewEps].sort((a, b) => a.episodeNumber - b.episodeNumber),
+      });
+      compactExistingSeasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
+    }
+
+    const totalEpisodesCount = compactExistingSeasons.reduce(
+      (sum, s) => sum + s.episodes.length,
+      0
+    );
+
+    const resolveSizeBytes = (obj: unknown) => {
+      try {
+        return new TextEncoder().encode(JSON.stringify(obj)).length;
+      } catch {
+        return JSON.stringify(obj).length;
+      }
+    };
+
+    const SAFE_INLINE_LIMIT_BYTES = 820_000;
+    const CHUNK_TARGET_BYTES = 500_000;
+
+    let inlineSeasons = compactExistingSeasons;
+    const overflowChunks: Array<{ id: string; seasonNumber: number; episodes: unknown[] }> = [];
+
+    if (resolveSizeBytes(compactExistingSeasons) > SAFE_INLINE_LIMIT_BYTES) {
+      inlineSeasons = [];
+      let runningBytes = 0;
+      let chunkIdx = 0;
+      for (const sn of compactExistingSeasons) {
+        const inlineEps: unknown[] = [];
+        let pendingChunkEps: unknown[] = [];
+        let pendingBytes = 0;
+        for (const ep of sn.episodes) {
+          const epBytes = resolveSizeBytes(ep) + 4;
+          if (runningBytes + epBytes <= SAFE_INLINE_LIMIT_BYTES - 15_000) {
+            inlineEps.push(ep);
+            runningBytes += epBytes;
+          } else {
+            if (pendingBytes + epBytes > CHUNK_TARGET_BYTES && pendingChunkEps.length > 0) {
+              overflowChunks.push({
+                id: `chunk_${chunkIdx++}`,
+                seasonNumber: sn.seasonNumber,
+                episodes: pendingChunkEps,
+              });
+              pendingChunkEps = [];
+              pendingBytes = 0;
+            }
+            pendingChunkEps.push(ep);
+            pendingBytes += epBytes;
+          }
+        }
+        if (pendingChunkEps.length > 0) {
+          overflowChunks.push({
+            id: `chunk_${chunkIdx++}`,
+            seasonNumber: sn.seasonNumber,
+            episodes: pendingChunkEps,
+          });
+        }
+        inlineSeasons.push({
+          seasonNumber: sn.seasonNumber,
+          title: sn.title,
+          episodes: inlineEps as (typeof compactExistingSeasons)[number]['episodes'],
+        });
+      }
+    }
+
+    const resolvedLanguage: MovieLanguage = params.language || existingShow?.language || 'VJ Luganda';
+    const isEnglishShow = resolvedLanguage === 'English Original';
+    const resolvedVjName = isEnglishShow
+      ? 'Original English'
+      : (params.vjName || existingShow?.vjName || existingShow?.vjTracks?.[0]?.name || 'VJ Junior').trim();
+
+    try {
+      let targetShowId = existingShow?.id || '';
+      if (existingShow) {
+        const updatePayload: Record<string, unknown> = {
+          seasons: inlineSeasons,
+          hasEpisodeChunks: overflowChunks.length > 0,
+          totalEpisodesCount,
+        };
+        if (cleanPoster) {
+          updatePayload.poster = cleanPoster;
+          updatePayload.posterUrl = cleanPoster;
+          updatePayload.backdropUrl = cleanPoster;
+        }
+        if (params.year) updatePayload.year = Number(params.year);
+        if (cleanDesc) {
+          updatePayload.description = cleanDesc;
+          updatePayload.synopsis = cleanDesc;
+        }
+        if (params.trailerUrl && params.trailerUrl.trim()) {
+          updatePayload.trailerUrl = params.trailerUrl.trim();
+        }
+        if (params.language) updatePayload.language = resolvedLanguage;
+        if (params.englishGenre) updatePayload.englishGenre = params.englishGenre;
+        if (params.language || params.vjName) {
+          updatePayload.vjName = resolvedVjName;
+          updatePayload.vjTracks = isEnglishShow
+            ? [
+                {
+                  id: 'orig_en',
+                  name: 'Original English',
+                  language: 'English',
+                  isDefault: true,
+                  commentaryQuotes: [],
+                },
+              ]
+            : [
+                {
+                  id: `vj_${resolvedVjName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+                  name: resolvedVjName,
+                  language: 'Luganda',
+                  isDefault: true,
+                  commentaryQuotes: ['MovieKart UG Series!'],
+                },
+              ];
+        }
+        await updateDoc(doc(targetDb, 'tvshows', existingShow.id), updatePayload);
+      } else {
+        const mappedGenre: Genre =
+          params.englishGenre === 'Comedy'
+            ? 'Comedy'
+            : params.englishGenre === 'Drama/Romance'
+              ? 'Drama'
+              : params.englishGenre === 'Horror/Thriller'
+                ? 'Thriller'
+                : params.englishGenre === 'Family/Animation'
+                  ? 'Animation'
+                  : params.englishGenre === 'Sci-Fi/Adventure'
+                    ? 'Sci-Fi'
+                    : params.englishGenre === 'Action'
+                      ? 'Action'
+                      : 'Drama';
+        const showSummary = cleanDesc || `Series: ${normalizedTitle}`;
+        const createdRef = await addDoc(collection(targetDb, 'tvshows'), {
+          title: normalizedTitle,
+          genre: mappedGenre,
+          language: resolvedLanguage,
+          vjName: resolvedVjName,
+          ...(params.englishGenre ? { englishGenre: params.englishGenre } : {}),
+          year: Number(params.year) || new Date().getFullYear(),
+          rating: 0,
+          rating5: 0,
+          ratingsCount: 0,
+          ratingsByUser: {},
+          viewsCount: 0,
+          trailerUrl: (params.trailerUrl || '').trim(),
+          ageRating: '16+',
+          quality: '720p HD',
+          poster: cleanPoster,
+          posterUrl: cleanPoster,
+          backdropUrl: cleanPoster,
+          description: showSummary,
+          synopsis: showSummary,
+          creator: 'MovieKart UG',
+          cast: [],
+          isTrending: true,
+          vjTracks: isEnglishShow
+            ? [
+                {
+                  id: 'orig_en',
+                  name: 'Original English',
+                  language: 'English',
+                  isDefault: true,
+                  commentaryQuotes: [],
+                },
+              ]
+            : [
+                {
+                  id: `vj_${resolvedVjName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+                  name: resolvedVjName,
+                  language: 'Luganda',
+                  isDefault: true,
+                  commentaryQuotes: ['MovieKart UG Series!'],
+                },
+              ],
+          seasons: inlineSeasons,
+          hasEpisodeChunks: overflowChunks.length > 0,
+          totalEpisodesCount,
+          createdAt: serverTimestamp(),
+          createdBy: authorUid,
+          createdByEmail: authorEmail,
+        });
+        targetShowId = createdRef.id;
+      }
+
+      if (overflowChunks.length > 0 && targetShowId) {
+        for (const chunk of overflowChunks) {
+          await setDoc(doc(targetDb, 'tvshows', targetShowId, 'episodeChunks', chunk.id), {
+            seasonNumber: chunk.seasonNumber,
+            episodes: chunk.episodes,
+          });
+        }
+      }
+
+      showToast(`${validEpisodes.length} Episodes added successfully`);
+      return { showId: targetShowId, count: validEpisodes.length };
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.WRITE, 'tvshows');
+      console.error('Firestore Bulk Episodes Error:', JSON.stringify(info));
+      const realError = formatFirebaseError(error);
+      showToast(realError);
+      throw new Error(realError);
+    }
+  };
+
   const updateTVShow = async (updatedShow: TVShow) => {
     if (!isAdminAuthenticated) {
       const msg = 'auth/unauthenticated: Staff sign-in required to update TV Shows.';
@@ -5736,6 +6157,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         updatePremiere,
         deletePremiere,
         addEpisodeToShow,
+        bulkAddEpisodesToShow,
         updateTVShow,
         deleteTVShow,
         openLiveChannel,

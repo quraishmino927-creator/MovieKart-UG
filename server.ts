@@ -553,6 +553,134 @@ async function startServer() {
     }
   });
 
+  function extractDriveFolderId(raw: string): string {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return '';
+    const folderMatch = trimmed.match(/\/folders\/([A-Za-z0-9_-]{10,120})/);
+    if (folderMatch?.[1]) return folderMatch[1];
+    const idParamMatch = trimmed.match(/[?&]id=([A-Za-z0-9_-]{10,120})/);
+    if (idParamMatch?.[1]) return idParamMatch[1];
+    if (/^[A-Za-z0-9_-]{10,120}$/.test(trimmed)) return trimmed;
+    return '';
+  }
+
+  function decodeHtmlEntities(str: string): string {
+    return str
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'");
+  }
+
+  function naturalEpisodeCompare(a: string, b: string): number {
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  }
+
+  app.get('/api/drive-folder-videos', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const folderId = extractDriveFolderId(rawUrl);
+
+    if (!folderId) {
+      res.status(400).json({
+        ok: false,
+        error: 'Invalid Google Drive folder link. Paste a link containing /folders/FOLDER_ID.',
+      });
+      return;
+    }
+
+    try {
+      const filesMap = new Map<string, { id: string; name: string; url: string }>();
+      const embeddedUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
+      const embeddedRes = await fetchWithTimeout(embeddedUrl, 12000);
+      if (embeddedRes.ok) {
+        const html = await embeddedRes.text();
+
+        // Parse embeddedfolderview list entries
+        const entryRegex = /<div class="flip-entry"[^>]*id="entry-([A-Za-z0-9_-]{10,120})"[\s\S]*?<div class="flip-entry-title">([\s\S]*?)<\/div>/g;
+        let m: RegExpExecArray | null;
+        while ((m = entryRegex.exec(html)) !== null) {
+          const id = m[1];
+          const rawName = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, '').trim());
+          // Skip subfolders (no video extension & marked with folder icon when identifiable)
+          if (id && id !== folderId) {
+            filesMap.set(id, {
+              id,
+              name: rawName || `Episode`,
+              url: `https://drive.google.com/file/d/${id}/preview`,
+            });
+          }
+        }
+
+        // Fallback regex if Drive HTML structure varies slightly
+        if (filesMap.size === 0) {
+          const linkRegex = /href="https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,120})\/[^"]*"[^>]*>([\s\S]*?)<\/a>/g;
+          let lm: RegExpExecArray | null;
+          while ((lm = linkRegex.exec(html)) !== null) {
+            const id = lm[1];
+            const cleanName = decodeHtmlEntities(lm[2].replace(/<[^>]+>/g, '').trim());
+            if (id && id !== folderId && !filesMap.has(id)) {
+              filesMap.set(id, {
+                id,
+                name: cleanName || 'Episode',
+                url: `https://drive.google.com/file/d/${id}/preview`,
+              });
+            }
+          }
+        }
+      }
+
+      // Secondary fallback: main folder page HTML
+      if (filesMap.size === 0) {
+        const pageUrl = `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
+        const pageRes = await fetchWithTimeout(pageUrl, 12000);
+        if (pageRes.ok) {
+          const pageHtml = await pageRes.text();
+          const dataIdRegex = /data-id="([A-Za-z0-9_-]{15,120})"/g;
+          let dm: RegExpExecArray | null;
+          while ((dm = dataIdRegex.exec(pageHtml)) !== null) {
+            const id = dm[1];
+            if (id && id !== folderId && !filesMap.has(id)) {
+              filesMap.set(id, {
+                id,
+                name: 'Episode',
+                url: `https://drive.google.com/file/d/${id}/preview`,
+              });
+            }
+          }
+        }
+      }
+
+      const files = Array.from(filesMap.values()).sort((a, b) =>
+        naturalEpisodeCompare(a.name, b.name)
+      );
+
+      if (files.length === 0) {
+        res.status(404).json({
+          ok: false,
+          error:
+            'No videos found. Make sure the Google Drive folder sharing is set to "Anyone with the link" (Viewer) and contains video files.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        folderId,
+        count: files.length,
+        files,
+      });
+    } catch (error) {
+      res.status(502).json({
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Could not read Google Drive folder. Try pasting links or uploading a .txt/.csv file.',
+      });
+    }
+  });
+
   app.all(['/api/drive-download', '/.netlify/functions/drive-download'], async (req: Request, res: Response) => {
     const reqAbortController = new AbortController();
     req.on('close', () => {
