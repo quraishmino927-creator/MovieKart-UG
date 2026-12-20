@@ -1370,10 +1370,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     setTvFieldErrors({});
     setTvSaveError('');
 
+    const fallbackUrl = targetEp?.videoUrl || '';
     const ep480 = targetEp?.qualities?.['480p'] || targetEp?.link480p || '';
-    const ep720 = targetEp?.qualities?.['720p'] || targetEp?.link720p || (!targetEp?.qualities?.['480p'] && !targetEp?.qualities?.['1080p'] ? targetEp?.videoUrl || '' : '');
+    const ep720 = targetEp?.qualities?.['720p'] || targetEp?.link720p || '';
     const ep1080 = targetEp?.qualities?.['1080p'] || targetEp?.link1080p || '';
     const epMkv = targetEp?.downloadMkvUrl || targetEp?.downloadLink720p || targetEp?.downloadLink480p || targetEp?.downloadLink1080p || '';
+    const hasAnyExplicit = Boolean(ep480 || ep720 || ep1080 || epMkv);
 
     setTvShowForm({
       title: show.title,
@@ -1383,12 +1385,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
       episodeNumber: targetEp?.episodeNumber ?? ((targetSeason?.episodes.length || 0) + 1),
       episodeTitle: targetEp?.title || '',
       videoUrl: targetEp?.videoUrl || '',
-      link480p: ep480,
-      link720p: ep720,
-      link1080p: ep1080,
-      downloadMkvUrl: epMkv,
+      link480p: hasAnyExplicit ? ep480 : fallbackUrl,
+      link720p: hasAnyExplicit ? ep720 : fallbackUrl,
+      link1080p: hasAnyExplicit ? ep1080 : fallbackUrl,
+      downloadMkvUrl: hasAnyExplicit ? epMkv : fallbackUrl,
       downloadLink480p: targetEp?.downloadLink480p || '',
-      downloadLink720p: targetEp?.downloadLink720p || epMkv,
+      downloadLink720p: targetEp?.downloadLink720p || (hasAnyExplicit ? epMkv : fallbackUrl),
       downloadLink1080p: targetEp?.downloadLink1080p || '',
       backupVideoUrl: targetEp?.backupVideoUrl || '',
       trailerUrl: show.trailerUrl || '',
@@ -1945,7 +1947,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         }`}
       >
         <Plus className="w-3.5 h-3.5" />
-        <span>+ Add Single Episode</span>
+        <span>Single Episode</span>
       </button>
       <button
         type="button"
@@ -1960,7 +1962,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         }`}
       >
         <Zap className="w-3.5 h-3.5" />
-        <span>⚡ Bulk Add Episodes</span>
+        <span>⚡ Bulk Add - All Episodes At Once</span>
       </button>
     </div>
   );
@@ -1974,7 +1976,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         </div>
       )}
 
-      {/* Show Metadata (needed when creating a new show; editable for existing shows) */}
+      {/* When adding to an existing show, hide single/metadata fields and show a slim confirmation bar */}
+      {activeBulkTargetShow ? (
+        <div className="px-3.5 py-2.5 rounded-xl bg-[#181822] border border-white/10 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Tv className="w-4 h-4 text-[#E50914] shrink-0" />
+            <span className="font-bold text-white truncate">{activeBulkTargetShow.title}</span>
+          </div>
+          <span className="text-[11px] font-semibold text-emerald-400 tabular-nums shrink-0">
+            {activeBulkTargetShow.totalEpisodesCount ??
+              activeBulkTargetShow.seasons.reduce((acc, s) => acc + s.episodes.length, 0)}{' '}
+            existing episodes
+          </span>
+        </div>
+      ) : (
       <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div className="sm:col-span-2">
@@ -2011,12 +2026,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
 
         <div>
           <label className="block text-gray-300 font-semibold mb-1">
-            Poster URL {!activeBulkTargetShow && <span className="text-red-500">*</span>}
-            {activeBulkTargetShow && (
-              <span className="text-emerald-400 font-normal ml-1.5">
-                (Matched existing show — {activeBulkTargetShow.totalEpisodesCount ?? activeBulkTargetShow.seasons.reduce((acc, s) => acc + s.episodes.length, 0)} episodes)
-              </span>
-            )}
+            Poster URL <span className="text-red-500">*</span>
           </label>
           <input
             type="url"
@@ -2025,11 +2035,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               setTvFieldErrors((prev) => ({ ...prev, poster: false }));
               setTvShowForm({ ...tvShowForm, poster: e.target.value });
             }}
-            placeholder={
-              activeBulkTargetShow
-                ? 'Optional — keeps existing poster'
-                : 'https://... (required for new TV Show)'
-            }
+            placeholder="https://... (required for new TV Show)"
             className={`w-full bg-black/50 text-white p-2 rounded-lg border focus:outline-none ${
               tvFieldErrors.poster
                 ? 'border-red-500 ring-1 ring-red-500 bg-red-950/20'
@@ -2100,6 +2106,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           )}
         </div>
       </div>
+      )}
 
       <BulkAddEpisodesPanel
         existingShow={activeBulkTargetShow}

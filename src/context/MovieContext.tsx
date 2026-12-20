@@ -1278,20 +1278,25 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                           ep480 ||
                           ep1080 ||
                           '';
+                        const hasExplicitQuals = Boolean(ep480 || ep720 || ep1080 || epDlMkv);
+                        const resolved480 = hasExplicitQuals ? ep480 : epVideoUrl || undefined;
+                        const resolved720 = hasExplicitQuals ? ep720 : epVideoUrl || undefined;
+                        const resolved1080 = hasExplicitQuals ? ep1080 : epVideoUrl || undefined;
+                        const resolvedDl = hasExplicitQuals ? epDlMkv : epVideoUrl || undefined;
                         return {
                           ...ep,
                           id: ep.id || `ep_${docSnap.id}_s${sn.seasonNumber}_${ep.episodeNumber || idx + 1}`,
                           thumbnailUrl: ep.thumbnailUrl || showPoster,
                           videoUrl: epVideoUrl,
                           qualities: {
-                            '480p': ep480 || '',
-                            '720p': ep720 || '',
-                            '1080p': ep1080 || '',
+                            '480p': resolved480 || '',
+                            '720p': resolved720 || '',
+                            '1080p': resolved1080 || '',
                           },
-                          link480p: ep480,
-                          link720p: ep720,
-                          link1080p: ep1080,
-                          downloadMkvUrl: epDlMkv,
+                          link480p: resolved480,
+                          link720p: resolved720,
+                          link1080p: resolved1080,
+                          downloadMkvUrl: resolvedDl,
                         };
                       })
                     : [],
@@ -1337,15 +1342,35 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                     extraEpisodesBySeason.set(sNum, []);
                   }
                   extraEpisodesBySeason.get(sNum)!.push(
-                    ...eps.map((ep, idx) => ({
-                      ...ep,
-                      id: ep.id || `ep_${show.id}_s${sNum}_${ep.episodeNumber || idx + 1}`,
-                      thumbnailUrl: ep.thumbnailUrl || show.posterUrl,
-                      videoUrl: ep.videoUrl || '',
-                      qualities: ep.qualities || { '480p': '', '720p': '', '1080p': '' },
-                      synopsis: ep.synopsis || '',
-                      fileSizeMb: Number(ep.fileSizeMb) || 240,
-                    }))
+                    ...eps.map((ep, idx) => {
+                      const vUrl = (ep.videoUrl || '').trim();
+                      const q480 = (ep.link480p || ep.qualities?.['480p'] || '').trim();
+                      const q720 = (ep.link720p || ep.qualities?.['720p'] || '').trim();
+                      const q1080 = (ep.link1080p || ep.qualities?.['1080p'] || '').trim();
+                      const dl = (ep.downloadMkvUrl || '').trim();
+                      const hasExplicit = Boolean(q480 || q720 || q1080 || dl);
+                      const resolved480 = hasExplicit ? q480 || undefined : vUrl || undefined;
+                      const resolved720 = hasExplicit ? q720 || undefined : vUrl || undefined;
+                      const resolved1080 = hasExplicit ? q1080 || undefined : vUrl || undefined;
+                      const resolvedDl = hasExplicit ? dl || undefined : vUrl || undefined;
+                      return {
+                        ...ep,
+                        id: ep.id || `ep_${show.id}_s${sNum}_${ep.episodeNumber || idx + 1}`,
+                        thumbnailUrl: ep.thumbnailUrl || show.posterUrl,
+                        videoUrl: vUrl,
+                        qualities: {
+                          '480p': resolved480 || '',
+                          '720p': resolved720 || '',
+                          '1080p': resolved1080 || '',
+                        },
+                        link480p: resolved480,
+                        link720p: resolved720,
+                        link1080p: resolved1080,
+                        downloadMkvUrl: resolvedDl,
+                        synopsis: ep.synopsis || '',
+                        fileSizeMb: Number(ep.fileSizeMb) || 240,
+                      };
+                    })
                   );
                 }
                 const mergedSeasonsMap = new Map<number, Season>();
@@ -4263,7 +4288,17 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       seasonNumber: Number(s.seasonNumber) || 1,
       title: s.title || `Season ${Number(s.seasonNumber) || 1}`,
       episodes: (s.episodes || []).map((e) => {
-        const hasExtraQuals = Boolean(e.link480p || e.link720p || e.link1080p || e.downloadMkvUrl);
+        const vUrl = (e.videoUrl || '').trim();
+        const isRedundantBulkClone =
+          Boolean(vUrl) &&
+          !(e.synopsis || '').trim() &&
+          (e.link480p || '').trim() === vUrl &&
+          (e.link720p || '').trim() === vUrl &&
+          (e.link1080p || '').trim() === vUrl &&
+          (e.downloadMkvUrl || '').trim() === vUrl;
+        const hasExtraQuals =
+          !isRedundantBulkClone &&
+          Boolean(e.link480p || e.link720p || e.link1080p || e.downloadMkvUrl);
         if (hasExtraQuals) {
           return {
             id: e.id,

@@ -21,6 +21,14 @@ export interface ParsedBulkEpisode {
   videoUrl: string;
 }
 
+export type BulkTitleStyle = 'episode' | 'ep' | 'part';
+
+export function formatAutoEpisodeTitle(epNum: number, style: BulkTitleStyle = 'episode'): string {
+  if (style === 'ep') return `Ep ${epNum}`;
+  if (style === 'part') return `Part ${epNum}`;
+  return `Episode ${epNum}`;
+}
+
 /**
  * Parses arbitrary pasted text or .txt/.csv content into Episode entries with NO limit.
  * Supports:
@@ -32,7 +40,8 @@ export interface ParsedBulkEpisode {
 export function parseBulkEpisodeLines(
   rawText: string,
   startingEpisodeNumber: number,
-  defaultDuration = '45min'
+  defaultDuration = '45min',
+  titleStyle: BulkTitleStyle = 'episode'
 ): ParsedBulkEpisode[] {
   const startNum = Math.max(1, Math.floor(Number(startingEpisodeNumber) || 1));
   const lines = (rawText || '').split(/\r?\n/);
@@ -51,11 +60,10 @@ export function parseBulkEpisodeLines(
     const videoUrl = urlMatch[1].replace(/[),;]+$/, '').trim();
     const epNum = startNum + parsed.length;
 
-    // Try to preserve explicit title before the URL (e.g. "Episode 1 - https://..." or "Title,https://...")
+    // Preserve explicit custom title before URL if provided; otherwise auto-title with chosen style
     let labelPart = line.slice(0, urlMatch.index).trim();
     labelPart = labelPart.replace(/[-–—:|,\t]+$/, '').replace(/^["']|["']$/g, '').trim();
 
-    // If CSV has 2+ columns before URL (e.g. "1,Pilot,https://..."), grab the non-numeric title column
     if (labelPart.includes(',')) {
       const cols = labelPart
         .split(',')
@@ -65,7 +73,7 @@ export function parseBulkEpisodeLines(
       labelPart = textCol || cols[0] || '';
     }
 
-    const title = labelPart || `Episode ${epNum}`;
+    const title = labelPart || formatAutoEpisodeTitle(epNum, titleStyle);
     parsed.push({
       episodeNumber: epNum,
       title,
@@ -111,7 +119,7 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
     maxEpInDefaultSeason + 1
   );
   const [rawLinksText, setRawLinksText] = useState<string>('');
-  const [defaultDuration, setDefaultDuration] = useState<string>('45min');
+  const [titleStyle, setTitleStyle] = useState<BulkTitleStyle>('episode');
   const [folderUrl, setFolderUrl] = useState<string>('');
   const [importingFolder, setImportingFolder] = useState<boolean>(false);
   const [detectedEpisodes, setDetectedEpisodes] = useState<ParsedBulkEpisode[] | null>(null);
@@ -134,8 +142,8 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
   }, [seasons, seasonNumber]);
 
   const liveParsed = useMemo(
-    () => parseBulkEpisodeLines(rawLinksText, startingEpisodeNumber, defaultDuration),
-    [rawLinksText, startingEpisodeNumber, defaultDuration]
+    () => parseBulkEpisodeLines(rawLinksText, startingEpisodeNumber, '45min', titleStyle),
+    [rawLinksText, startingEpisodeNumber, titleStyle]
   );
 
   const handleSeasonChange = (nextSeason: number) => {
@@ -155,7 +163,7 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
   const handleAutoDetectLinks = () => {
     setErrorMsg('');
     setSuccessMsg('');
-    const parsed = parseBulkEpisodeLines(rawLinksText, startingEpisodeNumber, defaultDuration);
+    const parsed = parseBulkEpisodeLines(rawLinksText, startingEpisodeNumber, '45min', titleStyle);
     if (parsed.length === 0) {
       setErrorMsg('No valid http:// or https:// links detected. Paste one link per line.');
       setDetectedEpisodes(null);
@@ -215,14 +223,14 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
-      const parsed = parseBulkEpisodeLines(content, startingEpisodeNumber, defaultDuration);
+      const parsed = parseBulkEpisodeLines(content, startingEpisodeNumber, '45min', titleStyle);
       if (parsed.length === 0) {
         setErrorMsg(`No valid links found inside "${file.name}".`);
         return;
       }
       setRawLinksText((prev) => (prev.trim() ? `${prev.trim()}\n${content.trim()}` : content.trim()));
       setDetectedEpisodes(null);
-      setSuccessMsg(`Loaded ${parsed.length} episode links from "${file.name}". Click Create Episodes to save.`);
+      setSuccessMsg(`Loaded ${parsed.length} episode links from "${file.name}". Click Create All Episodes to save.`);
     };
     reader.onerror = () => {
       setErrorMsg(`Could not read "${file.name}".`);
@@ -265,7 +273,7 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
       setConfirmOpen(false);
       setRawLinksText('');
       setDetectedEpisodes(null);
-      setSuccessMsg(`${savedCount} Episodes added successfully`);
+      setSuccessMsg(`${savedCount} Episodes added successfully ✅`);
       setStartingEpisodeNumber((prev) => prev + savedCount);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save bulk episodes.');
@@ -315,10 +323,10 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
         </div>
       )}
 
-      {/* Season & Starting Episode Number */}
+      {/* Simple Bulk Form: Season Number, Starting Episode Number, Episode Title Style */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-[#181822] border border-white/10">
         <div>
-          <label className="block text-gray-300 font-semibold mb-1">Season</label>
+          <label className="block text-gray-300 font-semibold mb-1">Season Number</label>
           <select
             value={seasonNumber}
             onChange={(e) => handleSeasonChange(Number(e.target.value))}
@@ -328,7 +336,7 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
               const epCount = seasons.find((s) => s.seasonNumber === n)?.episodes.length || 0;
               return (
                 <option key={n} value={n}>
-                  Season {n} {epCount > 0 ? `(${epCount} eps)` : '(New)'}
+                  Season {n} {epCount > 0 ? `(${epCount} eps)` : ''}
                 </option>
               );
             })}
@@ -352,145 +360,75 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
         </div>
 
         <div>
-          <label className="block text-gray-300 font-semibold mb-1">Default Duration</label>
-          <input
-            type="text"
-            value={defaultDuration}
-            onChange={(e) => setDefaultDuration(e.target.value)}
-            placeholder="45min"
-            className="w-full bg-black/50 text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914]"
-          />
-        </div>
-      </div>
-
-      {/* Even Faster Options: Google Drive Folder + .txt / .csv File */}
-      <div className="p-3.5 rounded-2xl bg-[#181822] border border-white/10 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-bold text-gray-200 flex items-center gap-1.5">
-            <FolderOpen className="w-4 h-4 text-amber-400" />
-            <span>Fast Import (Google Drive Folder or .txt / .csv)</span>
-          </span>
-
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold cursor-pointer">
-            <FileText className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Upload .txt / .csv</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".txt,.csv,text/plain,text/csv"
-              onChange={handleUploadTextFile}
-              className="hidden"
-            />
+          <label className="block text-gray-300 font-semibold mb-1">
+            Episode Title Style (auto)
           </label>
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <input
-            type="url"
-            value={folderUrl}
-            onChange={(e) => setFolderUrl(e.target.value)}
-            placeholder="Paste public Google Drive Folder link (https://drive.google.com/drive/folders/...)"
-            className="flex-1 bg-black/50 text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
-          />
-          <button
-            type="button"
-            onClick={() => void handleImportDriveFolder()}
-            disabled={importingFolder}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-extrabold cursor-pointer shrink-0"
+          <select
+            value={titleStyle}
+            onChange={(e) => {
+              setTitleStyle(e.target.value as BulkTitleStyle);
+              setDetectedEpisodes(null);
+            }}
+            className="w-full bg-black/50 text-white p-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-[#E50914] font-semibold"
           >
-            {importingFolder ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <FolderOpen className="w-3.5 h-3.5" />
-            )}
-            <span>{importingFolder ? 'Importing...' : 'Import Folder'}</span>
-          </button>
+            <option value="episode">Episode 1, Episode 2...</option>
+            <option value="ep">Ep 1, Ep 2...</option>
+            <option value="part">Part 1, Part 2...</option>
+          </select>
         </div>
-        <p className="text-[10px] text-gray-400">
-          Folder must be shared as &quot;Anyone with the link&quot; (Viewer). Imports videos in numerical order with no limit.
-        </p>
       </div>
 
-      {/* Big Paste Links Text Box */}
+      {/* Big Paste Links Box — PRIMARY */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="text-gray-200 font-bold">
-            Paste Links Here (one per line) — No Limit
+            Paste Links — ONE link per line, ONE per episode
           </label>
           <span className="text-[11px] font-bold text-emerald-400 tabular-nums">
-            {liveParsed.length} {liveParsed.length === 1 ? 'link' : 'links'} detected
+            {liveParsed.length} {liveParsed.length === 1 ? 'episode' : 'episodes'} ready
           </span>
         </div>
 
         <textarea
-          rows={9}
+          rows={10}
           value={rawLinksText}
           onChange={(e) => {
             setRawLinksText(e.target.value);
             setDetectedEpisodes(null);
             setConfirmOpen(false);
           }}
-          placeholder={`Episode 1 - https://drive.google.com/file/d/...\nEpisode 2 - https://drive.google.com/file/d/...\n\nOR just links, one per line:\nhttps://drive.google.com/file/d/...\nhttps://drive.google.com/file/d/...`}
-          className="w-full bg-black/60 text-white p-3 rounded-2xl border border-white/15 focus:outline-none focus:border-[#E50914] font-mono text-[11px] leading-relaxed resize-y"
+          placeholder={`Paste here:\nhttps://drive.google.com/...\nhttps://drive.google.com/...\nhttps://drive.google.com/...\n\n(No limit — 5, 50, 200, 500, 1000+ episodes. Empty lines skipped automatically.)`}
+          className="w-full bg-black/60 text-white p-3.5 rounded-2xl border border-white/15 focus:outline-none focus:border-[#E50914] font-mono text-[11px] leading-relaxed resize-y"
         />
+
+        <p className="text-[10px] text-gray-400">
+          Auto-fill: Same Drive link is automatically used for <strong>480p</strong>, <strong>720p</strong>, <strong>1080p</strong> &amp; <strong>Download Link</strong>. Description left blank. No limit.
+        </p>
       </div>
 
-      {/* Action Buttons: Auto-Detect & Create Episodes */}
+      {/* Primary Action Button: Create All Episodes */}
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={handleAutoDetectLinks}
-          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold border border-white/15 cursor-pointer"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          <span>Auto-Detect Links</span>
-        </button>
-
         <button
           type="button"
           onClick={handleRequestCreate}
           disabled={saving || liveParsed.length === 0}
-          className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-extrabold shadow-md shadow-red-600/30 cursor-pointer"
+          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#E50914] hover:bg-red-700 disabled:opacity-50 text-white font-extrabold text-xs shadow-lg shadow-red-600/30 cursor-pointer"
         >
           <Zap className="w-4 h-4 fill-white" />
           <span>
-            Create Episodes {liveParsed.length > 0 ? `(${liveParsed.length})` : ''}
+            Create All Episodes {liveParsed.length > 0 ? `(${liveParsed.length})` : ''}
           </span>
         </button>
-      </div>
 
-      {/* Detected Preview Strip */}
-      {previewList.length > 0 && !confirmOpen && (
-        <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-gray-300 font-semibold">
-            <span>
-              Ready: Ep {previewList[0].episodeNumber} → Ep{' '}
-              {previewList[previewList.length - 1].episodeNumber} in Season {seasonNumber}
-            </span>
-            <span className="text-emerald-400 font-bold">{previewList.length} total</span>
-          </div>
-          <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
-            {previewList.slice(0, 5).map((ep) => (
-              <div
-                key={ep.episodeNumber}
-                className="flex items-center justify-between gap-2 text-[11px] text-gray-300 bg-black/40 px-2.5 py-1 rounded-lg"
-              >
-                <span className="truncate">
-                  <strong className="text-red-400">Ep {ep.episodeNumber}:</strong> {ep.title} ({ep.duration})
-                </span>
-                <span className="text-[10px] text-gray-500 font-mono truncate max-w-[160px]">
-                  {ep.videoUrl}
-                </span>
-              </div>
-            ))}
-            {previewList.length > 5 && (
-              <p className="text-[10px] text-gray-400 text-center pt-1">
-                ...and {previewList.length - 5} more episodes ready to create
-              </p>
-            )}
-          </div>
-        </div>
-      )}
+        <button
+          type="button"
+          onClick={handleAutoDetectLinks}
+          className="inline-flex items-center gap-1.5 px-3.5 py-3 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-semibold border border-white/10 cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+          <span>Preview</span>
+        </button>
+      </div>
 
       {/* Confirmation Preview Dialog */}
       {confirmOpen && (
@@ -500,8 +438,8 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
           </p>
           <p className="text-[11px] text-gray-300">
             Episodes {previewList[0]?.episodeNumber}–
-            {previewList[previewList.length - 1]?.episodeNumber} will be saved to{' '}
-            <strong>{showTitle}</strong> with default duration {defaultDuration || '45min'}. You can edit or delete any single episode afterwards.
+            {previewList[previewList.length - 1]?.episodeNumber} ({formatAutoEpisodeTitle(previewList[0]?.episodeNumber || 1, titleStyle)}, {formatAutoEpisodeTitle((previewList[0]?.episodeNumber || 1) + 1, titleStyle)}...) will be saved to{' '}
+            <strong>{showTitle}</strong>. Same link auto-fills 480p, 720p, 1080p &amp; Download Link. Description left blank.
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -524,6 +462,84 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Detected Preview Strip */}
+      {previewList.length > 0 && !confirmOpen && (
+        <div className="p-3 rounded-xl bg-[#181822] border border-white/10 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-gray-300 font-semibold">
+            <span>
+              Ready: Ep {previewList[0].episodeNumber} → Ep{' '}
+              {previewList[previewList.length - 1].episodeNumber} in Season {seasonNumber}
+            </span>
+            <span className="text-emerald-400 font-bold">{previewList.length} total</span>
+          </div>
+          <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+            {previewList.slice(0, 5).map((ep) => (
+              <div
+                key={ep.episodeNumber}
+                className="flex items-center justify-between gap-2 text-[11px] text-gray-300 bg-black/40 px-2.5 py-1 rounded-lg"
+              >
+                <span className="truncate">
+                  <strong className="text-red-400">Ep {ep.episodeNumber}:</strong> {ep.title}
+                </span>
+                <span className="text-[10px] text-gray-500 font-mono truncate max-w-[160px]">
+                  {ep.videoUrl}
+                </span>
+              </div>
+            ))}
+            {previewList.length > 5 && (
+              <p className="text-[10px] text-gray-400 text-center pt-1">
+                ...and {previewList.length - 5} more episodes ready to create
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Optional Faster Import (Google Drive Folder / .txt / .csv) */}
+      <div className="p-3 rounded-2xl bg-[#181822]/70 border border-white/10 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-gray-300 flex items-center gap-1.5 text-[11px]">
+            <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+            <span>Optional: Import Drive Folder or .txt / .csv</span>
+          </span>
+
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-white font-semibold cursor-pointer text-[11px]">
+            <FileText className="w-3 h-3 text-emerald-400" />
+            <span>Upload .txt / .csv</span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.csv,text/plain,text/csv"
+              onChange={handleUploadTextFile}
+              className="hidden"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <input
+            type="url"
+            value={folderUrl}
+            onChange={(e) => setFolderUrl(e.target.value)}
+            placeholder="Public Google Drive Folder link (optional)"
+            className="flex-1 bg-black/50 text-white p-2 rounded-xl border border-white/10 focus:outline-none focus:border-amber-400 font-mono text-[11px]"
+          />
+          <button
+            type="button"
+            onClick={() => void handleImportDriveFolder()}
+            disabled={importingFolder}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold cursor-pointer shrink-0 text-[11px]"
+          >
+            {importingFolder ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FolderOpen className="w-3.5 h-3.5" />
+            )}
+            <span>{importingFolder ? 'Importing...' : 'Import Folder'}</span>
+          </button>
+        </div>
+      </div>
 
       {/* Existing Season Episode List (Searchable + Smooth Scroll for 1000+ episodes) */}
       {existingShow && (currentSeasonObj?.episodes.length || 0) > 0 && (
