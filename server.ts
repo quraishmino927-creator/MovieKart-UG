@@ -793,52 +793,77 @@ async function startServer() {
     const maxWidth = qualityParam.includes('1080') ? 1920 : qualityParam.includes('720') ? 1280 : 854;
     const isTestClip = req.query.previewSeconds === '5';
 
-    // 1. Validate Drive file is real video (NOT HTML / quota / private) using loopback stream + 64-byte sniff
+    // 1. Validate Drive file is real video (NOT HTML / quota / private) using loopback stream + retry once on transient failure
     const loopbackBase = `http://127.0.0.1:${PORT}/api/drive-download?fileId=${encodeURIComponent(fileId)}`;
     let probeSourceBytes = 0;
     let detectedContainer = 'unknown';
+    let sourceMimeType = 'application/octet-stream';
 
-    try {
-      const checkRes = await fetch(loopbackBase, {
-        method: 'GET',
-        headers: { Range: 'bytes=0-127' },
-        signal: reqAbortController.signal,
-      });
-
-      if (!checkRes.ok) {
-        const errJson = (await checkRes.json().catch(() => null)) as { error?: string } | null;
-        res.status(checkRes.status >= 400 ? checkRes.status : 502).json({
-          ok: false,
-          error: errJson?.error || `Download failed (HTTP ${checkRes.status})`,
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const checkRes = await fetch(loopbackBase, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-127' },
+          signal: reqAbortController.signal,
         });
-        return;
-      }
 
-      const checkCt = (checkRes.headers.get('content-type') || '').toLowerCase();
-      if (checkCt.includes('text/html') || checkCt.includes('application/json')) {
-        res.status(422).json({
-          ok: false,
-          error: 'Download failed: Google Drive returned HTML instead of a video file.',
-        });
-        return;
-      }
+        if (!checkRes.ok) {
+          const errJson = (await checkRes.json().catch(() => null)) as { error?: string } | null;
+          const errMsg = errJson?.error || `Download failed (HTTP ${checkRes.status})`;
+          console.error(`[api/download] Upstream error (HTTP ${checkRes.status}, attempt ${attempt + 1}) for ${fileId}:`, errMsg);
+          if ((checkRes.status === 429 || checkRes.status >= 500) && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
+          const finalError =
+            checkRes.status === 403 || checkRes.status === 404
+              ? errMsg.toLowerCase().includes('private')
+                ? errMsg
+                : 'This Drive file is Private - Change this file in Drive to Anyone with link > Viewer, then Retry'
+              : errMsg;
+          res.status(checkRes.status >= 400 ? checkRes.status : 502).json({
+            ok: false,
+            error: finalError,
+          });
+          return;
+        }
 
-      const cr = checkRes.headers.get('content-range') || '';
-      const crMatch = cr.match(/\/(\d+)$/);
-      if (crMatch?.[1]) probeSourceBytes = Number(crMatch[1]);
-      else {
-        const cl = checkRes.headers.get('content-length') || '';
-        if (/^\d+$/.test(cl)) probeSourceBytes = Number(cl);
+        const checkCt = (checkRes.headers.get('content-type') || '').toLowerCase();
+        if (checkCt.includes('text/html') || checkCt.includes('application/json')) {
+          console.error(`[api/download] Upstream returned non-video (${checkCt}) for ${fileId}`);
+          res.status(422).json({
+            ok: false,
+            error: 'Download failed: Google Drive returned a webpage instead of a video file.',
+          });
+          return;
+        }
+
+        const cr = checkRes.headers.get('content-range') || '';
+        const crMatch = cr.match(/\/(\d+)$/);
+        if (crMatch?.[1]) probeSourceBytes = Number(crMatch[1]);
+        else {
+          const cl = checkRes.headers.get('content-length') || '';
+          if (/^\d+$/.test(cl)) probeSourceBytes = Number(cl);
+        }
+        detectedContainer = (checkRes.headers.get('x-detected-container') || 'unknown').toLowerCase();
+        sourceMimeType = (checkRes.headers.get('x-source-mime-type') || checkCt || 'application/octet-stream')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        await checkRes.body?.cancel().catch(() => {});
+        break;
+      } catch (err) {
+        if (reqAbortController.signal.aborted) return;
+        console.error(`[api/download] Probe exception (attempt ${attempt + 1}) for ${fileId}:`, err);
+        if (attempt === 1) {
+          res.status(502).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to connect to Google Drive',
+          });
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 400));
       }
-      detectedContainer = (checkRes.headers.get('x-detected-container') || 'unknown').toLowerCase();
-      await checkRes.body?.cancel().catch(() => {});
-    } catch (err) {
-      if (reqAbortController.signal.aborted) return;
-      res.status(502).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Failed to connect to Google Drive',
-      });
-      return;
     }
 
     // 2. Probe real video & audio codecs via ffprobe
@@ -850,15 +875,94 @@ async function startServer() {
     const isAac = !probe?.hasAudio || probe?.audioCodec === 'aac';
     const isUniversalMp4 = Boolean(probe && isMp4Container && isH264 && isAac && probe.hasVideo && !isTestClip);
 
+    // Helper: stream raw verified video bytes directly (when already H.264/AAC MP4 or if ffprobe/ffmpeg is unavailable)
+    const streamRawVideoDirect = async (outMime: string, outFilename: string) => {
+      res.setHeader('Content-Type', outMime);
+      res.setHeader('Content-Disposition', `attachment; filename="${outFilename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Detected-Container', detectedContainer);
+      res.setHeader('X-Source-Mime-Type', sourceMimeType);
+      if (outMime === 'video/mp4') {
+        res.setHeader('X-Container-Verified', 'ftyp');
+      }
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Content-Length, Content-Type, Content-Disposition, X-Source-Content-Length, X-Estimated-Bytes, X-Video-Duration-Seconds, X-Video-Codec, X-Audio-Codec, X-Container-Verified, X-Detected-Container, X-Source-Mime-Type'
+      );
+      if (probeSourceBytes > 0) {
+        res.setHeader('X-Source-Content-Length', String(probeSourceBytes));
+      }
+      if (probe?.durationSeconds && probe.durationSeconds > 0) {
+        res.setHeader('X-Video-Duration-Seconds', String(probe.durationSeconds.toFixed(2)));
+      }
+      if (probe?.videoCodec) res.setHeader('X-Video-Codec', probe.videoCodec);
+      if (probe?.audioCodec) res.setHeader('X-Audio-Codec', probe.audioCodec);
+
+      const directRes = await fetch(loopbackBase, {
+        method: 'GET',
+        signal: reqAbortController.signal,
+      });
+      if (!directRes.ok || !directRes.body) {
+        console.error(`[api/download] Direct stream failed (HTTP ${directRes.status}) for ${fileId}`);
+        res.status(directRes.status >= 400 ? directRes.status : 502).json({
+          ok: false,
+          error: 'Failed to stream video from Google Drive.',
+        });
+        return;
+      }
+      const cl = directRes.headers.get('content-length');
+      if (cl && /^\d+$/.test(cl)) {
+        res.setHeader('Content-Length', cl);
+      }
+      const nodeStream = Readable.fromWeb(directRes.body as unknown as NodeWebReadableStream);
+      req.on('close', () => {
+        if (!res.writableEnded) nodeStream.destroy();
+      });
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).json({ ok: false, error: 'Stream interrupted' });
+        else res.end();
+      });
+      nodeStream.pipe(res);
+    };
+
+    // If ffprobe could not inspect the stream (e.g. unusual binary container), stream verified non-HTML bytes as-is
+    if (!probe) {
+      const extMap: Record<string, string> = {
+        mkv: '.mkv',
+        webm: '.webm',
+        mov: '.mov',
+        avi: '.avi',
+        mp4: '.mp4',
+      };
+      const ext = extMap[detectedContainer] || '.mp4';
+      const fallbackName = sanitizeDownloadFilename(rawTitle.replace(/\.[a-z0-9]{2,5}$/i, '') + ext);
+      const fallbackMime =
+        sourceMimeType.startsWith('video/') || sourceMimeType === 'application/octet-stream'
+          ? sourceMimeType
+          : 'application/octet-stream';
+      console.warn(`[api/download] ffprobe returned null for ${fileId}; streaming raw ${fallbackMime} (${detectedContainer})`);
+      try {
+        await streamRawVideoDirect(fallbackMime, fallbackName);
+      } catch (err) {
+        if (!reqAbortController.signal.aborted && !res.headersSent) {
+          res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Stream error' });
+        }
+      }
+      return;
+    }
+
     // Common headers exposed to browser download engine
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Container-Verified', 'ftyp');
+    res.setHeader('X-Detected-Container', 'mp4');
+    res.setHeader('X-Source-Mime-Type', sourceMimeType);
     res.setHeader(
       'Access-Control-Expose-Headers',
-      'Content-Length, Content-Type, Content-Disposition, X-Source-Content-Length, X-Estimated-Bytes, X-Video-Duration-Seconds, X-Video-Codec, X-Audio-Codec, X-Container-Verified'
+      'Content-Length, Content-Type, Content-Disposition, X-Source-Content-Length, X-Estimated-Bytes, X-Video-Duration-Seconds, X-Video-Codec, X-Audio-Codec, X-Container-Verified, X-Detected-Container, X-Source-Mime-Type'
     );
     if (probeSourceBytes > 0) {
       res.setHeader('X-Source-Content-Length', String(probeSourceBytes));

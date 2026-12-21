@@ -36,7 +36,8 @@ function buildCorsHeaders(req: Request, extra: Record<string, string> = {}): Hea
     'Access-Control-Allow-Origin': getCorsOrigin(req),
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Range',
-    'Access-Control-Expose-Headers': 'Content-Length, Content-Type, Content-Disposition, Content-Range, Accept-Ranges',
+    'Access-Control-Expose-Headers':
+      'Content-Length, Content-Type, Content-Disposition, Content-Range, Accept-Ranges, X-Detected-Container, X-Source-Mime-Type',
     Vary: 'Origin',
     ...extra,
   });
@@ -107,15 +108,31 @@ function detectDriveHtmlError(html: string): { status: number; error: string } |
     lower.includes('you need access') ||
     lower.includes('request access') ||
     lower.includes('accounts.google.com/servicelogin') ||
-    lower.includes('sign in to continue')
+    lower.includes('sign in to continue') ||
+    lower.includes('permission denied')
   ) {
-    return { status: 403, error: 'Drive file is private. Set sharing to Anyone with the link.' };
+    return {
+      status: 403,
+      error: 'This Drive file is Private - Change this file in Drive to Anyone with link > Viewer, then Retry',
+    };
   }
   if (
     lower.includes('sorry, the file you have requested does not exist') ||
-    lower.includes('page not found')
+    lower.includes('page not found') ||
+    lower.includes('file not found') ||
+    lower.includes('error 404') ||
+    lower.includes('(not found)')
   ) {
-    return { status: 404, error: 'Drive file not found' };
+    return {
+      status: 404,
+      error: 'This Drive file is Private or Not Found - Change this file in Drive to Anyone with link > Viewer, then Retry',
+    };
+  }
+  if (lower.includes('error 403') || lower.includes('(forbidden)')) {
+    return {
+      status: 403,
+      error: 'This Drive file is Private - Change this file in Drive to Anyone with link > Viewer, then Retry',
+    };
   }
   return null;
 }
@@ -204,16 +221,28 @@ function extractConfirmDownloadUrl(html: string, fileId: string, cookieHeader: s
   return null;
 }
 
-const DRIVE_API_KEY = (typeof process !== 'undefined' ? process.env?.GOOGLE_DRIVE_API_KEY || '' : '').trim();
+type DetectedContainerKind = 'html' | 'json' | 'mp4' | 'mkv' | 'webm' | 'mov' | 'avi' | 'unknown';
+
+function getEffectiveDriveApiKey(runtimeApiKey?: string): string {
+  if (runtimeApiKey && runtimeApiKey.trim()) return runtimeApiKey.trim();
+  if (typeof process !== 'undefined' && process.env?.GOOGLE_DRIVE_API_KEY) {
+    return process.env.GOOGLE_DRIVE_API_KEY.trim();
+  }
+  return '';
+}
 
 function detectContainerFromBytes(head: Uint8Array): {
-  kind: 'html' | 'json' | 'mp4' | 'mkv' | 'webm' | 'unknown';
+  kind: DetectedContainerKind;
   mimeType: string;
 } {
   if (head.length === 0) return { kind: 'unknown', mimeType: 'application/octet-stream' };
 
   // Decode up to 64 bytes for HTML / JSON sniffing (skip leading whitespace / BOM)
-  const sample = new TextDecoder('utf-8', { fatal: false }).decode(head.subarray(0, 64)).trimStart().toLowerCase();
+  const sample = new TextDecoder('utf-8', { fatal: false })
+    .decode(head.subarray(0, 64))
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .toLowerCase();
   if (
     sample.startsWith('<!doctype') ||
     sample.startsWith('<html') ||
@@ -224,11 +253,16 @@ function detectContainerFromBytes(head: Uint8Array): {
   ) {
     return { kind: 'html', mimeType: 'text/html' };
   }
-  if (sample.startsWith('{"error"') || sample.startsWith('{"status"')) {
+  if (
+    sample.startsWith('{"error"') ||
+    sample.startsWith('{\n  "error"') ||
+    sample.startsWith('{"status"') ||
+    sample.startsWith('{"ok":false')
+  ) {
     return { kind: 'json', mimeType: 'application/json' };
   }
 
-  // ISO BMFF / MP4: bytes 4..8 == 'ftyp'
+  // ISO BMFF (MP4 / QuickTime MOV): bytes 4..8 == 'ftyp'
   if (
     head.length >= 8 &&
     head[4] === 0x66 && // f
@@ -236,7 +270,21 @@ function detectContainerFromBytes(head: Uint8Array): {
     head[6] === 0x79 && // y
     head[7] === 0x70    // p
   ) {
+    if (head.length >= 12) {
+      const brand = new TextDecoder('ascii', { fatal: false }).decode(head.subarray(8, 12)).toLowerCase();
+      if (brand === 'qt  ') {
+        return { kind: 'mov', mimeType: 'video/quicktime' };
+      }
+    }
     return { kind: 'mp4', mimeType: 'video/mp4' };
+  }
+
+  // Legacy QuickTime MOV atoms (moov / wide / free / mdat)
+  if (head.length >= 8) {
+    const atom = new TextDecoder('ascii', { fatal: false }).decode(head.subarray(4, 8)).toLowerCase();
+    if (atom === 'moov' || atom === 'wide' || atom === 'mdat' || atom === 'free') {
+      return { kind: 'mov', mimeType: 'video/quicktime' };
+    }
   }
 
   // EBML (Matroska / WebM): 0x1A 0x45 0xDF 0xA3
@@ -254,17 +302,33 @@ function detectContainerFromBytes(head: Uint8Array): {
     return { kind: 'mkv', mimeType: 'video/x-matroska' };
   }
 
+  // AVI: 'RIFF' ... 'AVI '
+  if (
+    head.length >= 12 &&
+    head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 &&
+    head[8] === 0x41 && head[9] === 0x56 && head[10] === 0x49 && head[11] === 0x20
+  ) {
+    return { kind: 'avi', mimeType: 'video/x-msvideo' };
+  }
+
   return { kind: 'unknown', mimeType: 'application/octet-stream' };
+}
+
+interface DriveApiFetchResult {
+  response: Response | null;
+  errorStatus?: number;
+  errorMessage?: string;
 }
 
 async function fetchFromDriveApiV3(
   fileId: string,
+  apiKey: string,
   rangeHeader: string | null,
   signal: AbortSignal
-): Promise<Response | null> {
-  if (!DRIVE_API_KEY) return null;
+): Promise<DriveApiFetchResult> {
+  if (!apiKey) return { response: null };
 
-  const apiUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&acknowledgeAbuse=true&key=${encodeURIComponent(DRIVE_API_KEY)}`;
+  const apiUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&acknowledgeAbuse=true&key=${encodeURIComponent(apiKey)}`;
   const headers: Record<string, string> = {
     'User-Agent': DESKTOP_UA,
     Accept: '*/*',
@@ -279,30 +343,96 @@ async function fetchFromDriveApiV3(
         signal,
         headers,
       });
+
       if (res.ok && res.body) {
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!ct.includes('text/html') && !ct.includes('application/json')) {
-          return res;
+          return { response: res };
         }
-        await res.body.cancel().catch(() => {});
-      } else if ((res.status === 403 || res.status === 429) && attempt === 0) {
-        // Retry once on transient quota/403
-        await res.body?.cancel().catch(() => {});
-        await new Promise((r) => setTimeout(r, 350));
-        continue;
-      } else {
-        await res.body?.cancel().catch(() => {});
-        return null;
+        const previewText = await res.text().catch(() => '');
+        console.error(`[drive-download] Drive API returned non-video (${ct}) for ${fileId}:`, previewText.slice(0, 300));
+        return {
+          response: null,
+          errorStatus: 422,
+          errorMessage: 'Google Drive API returned a webpage or JSON instead of video.',
+        };
       }
-    } catch {
+
+      const rawBody = await res.text().catch(() => '');
+      let googleReason = '';
+      let googleMessage = '';
+      try {
+        const parsed = JSON.parse(rawBody) as {
+          error?: { message?: string; errors?: Array<{ reason?: string; message?: string }> };
+        };
+        googleMessage = parsed?.error?.message || '';
+        googleReason = parsed?.error?.errors?.[0]?.reason || '';
+      } catch {
+        googleMessage = rawBody.slice(0, 240);
+      }
+
+      console.error(
+        `[drive-download] Drive API v3 error (HTTP ${res.status}) for ${fileId} [reason=${googleReason || 'unknown'}]:`,
+        googleMessage || rawBody.slice(0, 240)
+      );
+
+      const lowerReason = `${googleReason} ${googleMessage}`.toLowerCase();
+      const isQuota =
+        res.status === 429 ||
+        lowerReason.includes('quota') ||
+        lowerReason.includes('ratelimit') ||
+        lowerReason.includes('too many');
+      const isPrivateOrMissing =
+        res.status === 404 ||
+        lowerReason.includes('not found') ||
+        lowerReason.includes('permission') ||
+        lowerReason.includes('insufficient') ||
+        lowerReason.includes('cannot access') ||
+        lowerReason.includes('forbidden');
+
+      if ((isQuota || res.status === 403) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+
+      if (isQuota) {
+        return {
+          response: null,
+          errorStatus: 429,
+          errorMessage: 'Google Drive download quota exceeded temporarily. Please retry shortly.',
+        };
+      }
+
+      if (isPrivateOrMissing) {
+        return {
+          response: null,
+          errorStatus: res.status === 404 ? 404 : 403,
+          errorMessage:
+            'This Drive file is Private - Change this file in Drive to Anyone with link > Viewer, then Retry',
+        };
+      }
+
+      return {
+        response: null,
+        errorStatus: res.status >= 400 ? res.status : 502,
+        errorMessage: googleMessage || `Drive API error (HTTP ${res.status})`,
+      };
+    } catch (err) {
       if (signal.aborted) throw new Error('Aborted');
-      if (attempt === 1) return null;
+      console.error(`[drive-download] Drive API fetch exception for ${fileId} (attempt ${attempt + 1}):`, err);
+      if (attempt === 1) {
+        return {
+          response: null,
+          errorStatus: 502,
+          errorMessage: err instanceof Error ? err.message : 'Drive API network error',
+        };
+      }
     }
   }
-  return null;
+  return { response: null };
 }
 
-export default async function handler(req: Request): Promise<Response> {
+export default async function handler(req: Request, runtimeApiKey?: string): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
   }
@@ -323,7 +453,12 @@ export default async function handler(req: Request): Promise<Response> {
 
   try {
     // 1. Prefer Google Drive API v3 (alt=media&key=...) when GOOGLE_DRIVE_API_KEY is configured
-    let upstream: Response | null = await fetchFromDriveApiV3(fileId, rangeHeader, req.signal);
+    const driveApiKey = getEffectiveDriveApiKey(runtimeApiKey);
+    if (!driveApiKey) {
+      console.warn(`[drive-download] GOOGLE_DRIVE_API_KEY is not set; using confirm-token fallback for ${fileId}`);
+    }
+    const apiResult = await fetchFromDriveApiV3(fileId, driveApiKey, rangeHeader, req.signal);
+    let upstream: Response | null = apiResult.response;
     let contentType = upstream ? (upstream.headers.get('content-type') || '').toLowerCase() : '';
 
     // 2. Fallback to cookie + virus-scan confirmation token flow
@@ -348,18 +483,37 @@ export default async function handler(req: Request): Promise<Response> {
       cookieHeader = collectCookieHeader(upstream, cookieHeader);
       contentType = (upstream.headers.get('content-type') || '').toLowerCase();
 
-      // If Drive returned HTML (virus-scan confirmation for >100MB files or quota/error page)
+      // If Drive returned HTML (virus-scan confirmation for >100MB files or quota/private/404 error page)
       if (contentType.includes('text/html')) {
         const html = await upstream.text();
 
         const htmlError = detectDriveHtmlError(html);
         if (htmlError) {
+          console.error(`[drive-download] HTML error (HTTP ${htmlError.status}) for ${fileId}:`, htmlError.error);
           return jsonError(req, htmlError.status, htmlError.error);
+        }
+
+        if (upstream.status === 404) {
+          console.error(`[drive-download] Drive returned HTTP 404 HTML for ${fileId}`);
+          return jsonError(
+            req,
+            404,
+            'This Drive file is Private or Not Found - Change this file in Drive to Anyone with link > Viewer, then Retry'
+          );
+        }
+        if (upstream.status === 403) {
+          console.error(`[drive-download] Drive returned HTTP 403 HTML for ${fileId}`);
+          return jsonError(
+            req,
+            403,
+            'This Drive file is Private - Change this file in Drive to Anyone with link > Viewer, then Retry'
+          );
         }
 
         const confirmUrl = extractConfirmDownloadUrl(html, fileId, cookieHeader);
         if (!confirmUrl) {
-          return jsonError(req, 429, 'Drive quota');
+          console.error(`[drive-download] Drive returned HTML with no confirm token (HTTP ${upstream.status}) for ${fileId}`);
+          return jsonError(req, 429, 'Drive quota exceeded temporarily. Please retry shortly.');
         }
 
         const confirmHeaders: Record<string, string> = {
@@ -410,8 +564,30 @@ export default async function handler(req: Request): Promise<Response> {
     }
 
     if (!upstream.ok || !upstream.body) {
-      if (upstream.status === 429 || upstream.status === 403) {
-        return jsonError(req, 429, 'Drive quota');
+      const errPreview = await upstream.text().catch(() => '');
+      console.error(
+        `[drive-download] Fallback Drive error (HTTP ${upstream.status}) for ${fileId}:`,
+        errPreview.slice(0, 240)
+      );
+      if (apiResult.errorStatus && apiResult.errorMessage) {
+        return jsonError(req, apiResult.errorStatus, apiResult.errorMessage);
+      }
+      if (upstream.status === 404) {
+        return jsonError(
+          req,
+          404,
+          'This Drive file is Private or Not Found - Change this file in Drive to Anyone with link > Viewer, then Retry'
+        );
+      }
+      if (upstream.status === 403) {
+        return jsonError(
+          req,
+          403,
+          'This Drive file is Private - Change this file in Drive to Anyone with link > Viewer, then Retry'
+        );
+      }
+      if (upstream.status === 429) {
+        return jsonError(req, 429, 'Drive quota exceeded temporarily. Please retry shortly.');
       }
       return jsonError(req, upstream.status >= 400 ? upstream.status : 502, `Video stream error (HTTP ${upstream.status})`);
     }
@@ -491,6 +667,7 @@ export default async function handler(req: Request): Promise<Response> {
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
       'X-Detected-Container': detected.kind,
+      'X-Source-Mime-Type': outContentType,
     });
 
     const contentLength = upstream.headers.get('content-length');

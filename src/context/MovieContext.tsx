@@ -2240,11 +2240,15 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         );
       } catch (err) {
         if (controller.signal.aborted) return;
+        console.error(`[MovieKart Download Error] ${item.title}:`, err);
         const rawMessage = err instanceof Error ? err.message : '';
         const friendlyMessage = rawMessage
-          ? rawMessage.toLowerCase().startsWith('download failed')
-            ? `${rawMessage} - Tap to retry`
-            : `Download failed - Tap to retry (${rawMessage})`
+          ? rawMessage.toLowerCase().includes('private') ||
+            rawMessage.toLowerCase().includes('retry')
+            ? rawMessage
+            : rawMessage.toLowerCase().startsWith('download failed')
+              ? `${rawMessage} - Tap to retry`
+              : `Download failed - Tap to retry (${rawMessage})`
           : 'Download failed - Tap to retry';
 
         // Delete any broken or partial offline file automatically
@@ -2264,7 +2268,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               : d
           )
         );
-        showToast('Download failed - Tap to retry');
+        showToast(friendlyMessage.length > 90 ? 'Download failed - Tap to retry' : friendlyMessage);
       } finally {
         activeDownloadControllersRef.current.delete(item.id);
       }

@@ -18,6 +18,7 @@ interface AssetsBinding {
 
 export interface Env {
   ASSETS?: AssetsBinding;
+  GOOGLE_DRIVE_API_KEY?: string;
 }
 
 export default {
@@ -27,7 +28,12 @@ export default {
 
     if (pathname === '/api/health') {
       return new Response(
-        JSON.stringify({ ok: true, service: 'MovieKart UG Worker', host: url.host }),
+        JSON.stringify({
+          ok: true,
+          service: 'MovieKart UG Worker',
+          host: url.host,
+          hasDriveApiKey: Boolean(env?.GOOGLE_DRIVE_API_KEY && env.GOOGLE_DRIVE_API_KEY.trim()),
+        }),
         {
           status: 200,
           headers: {
@@ -46,8 +52,13 @@ export default {
       return videoProxyHandler(request);
     }
 
-    if (pathname === '/api/drive-download' || pathname === '/.netlify/functions/drive-download') {
-      return driveDownloadHandler(request);
+    if (
+      pathname === '/api/download' ||
+      pathname === '/api/drive-download' ||
+      pathname === '/.netlify/functions/drive-download' ||
+      (pathname === '/download' && url.searchParams.has('fileId'))
+    ) {
+      return driveDownloadHandler(request, env?.GOOGLE_DRIVE_API_KEY);
     }
 
     if (env?.ASSETS) {
