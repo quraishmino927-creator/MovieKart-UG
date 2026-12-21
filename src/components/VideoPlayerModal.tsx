@@ -20,12 +20,16 @@ import {
   Maximize2,
   Minimize2,
   Volume2,
-  VolumeX
+  VolumeX,
+  Trash2
 } from 'lucide-react';
 import { Episode, Movie, MusicVideo, TVShow, VJTrack } from '../types';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
+  buildNetlifyDriveDownloadUrl,
+  buildSafeVideoFileName,
   detectVideoHost,
+  extractGoogleDriveFileId,
   getOfflineVideoRecord,
   toDirectPlayableVideoUrl,
   toIframePlayerUrl
@@ -74,6 +78,7 @@ export const VideoPlayerModal: React.FC = () => {
     selectedVJTrack,
     closePlayer,
     startDownload,
+    deleteDownload,
     getDownloadStatus,
     movies,
     tvShows,
@@ -91,6 +96,7 @@ export const VideoPlayerModal: React.FC = () => {
   } = useMovieContext();
 
   const playerStageRef = useRef<HTMLDivElement | null>(null);
+  const offlineVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [activeQuality, setActiveQuality] = useState<ActiveQuality>('720p');
   const [usingBackupLink, setUsingBackupLink] = useState<boolean>(false);
@@ -107,6 +113,8 @@ export const VideoPlayerModal: React.FC = () => {
   // Offline IndexedDB playback ONLY when opened with offlineOnly
   const [localOfflineUrl, setLocalOfflineUrl] = useState<string>('');
   const [checkingOfflineBlob, setCheckingOfflineBlob] = useState<boolean>(false);
+  const [offlineError, setOfflineError] = useState<string>('');
+  const [offlineDurationSec, setOfflineDurationSec] = useState<number>(0);
   const [resolvedYoutubeUrl, setResolvedYoutubeUrl] = useState<string>('');
 
   const item = currentlyPlayingItem;
@@ -168,9 +176,14 @@ export const VideoPlayerModal: React.FC = () => {
     ? musicVideos.find((mv) => mv.id === (item?.musicVideoId || item?.id))
     : undefined;
 
-  const totalDurationSec = parseDurationStringToSeconds(
-    currentMusicVideo?.duration || item?.duration || parentMovie?.duration
-  );
+  const fallbackDurationSec =
+    item?.offlineOnly && item?.durationSeconds && item.durationSeconds > 0
+      ? item.durationSeconds
+      : parseDurationStringToSeconds(
+          currentMusicVideo?.duration || item?.duration || parentMovie?.duration
+        );
+  const totalDurationSec =
+    item?.offlineOnly && offlineDurationSec > 0 ? offlineDurationSec : fallbackDurationSec;
 
   useEffect(() => {
     setActiveVJTrack(selectedVJTrack);
@@ -184,16 +197,18 @@ export const VideoPlayerModal: React.FC = () => {
     setReloadNonce(0);
     setElapsedSec(item.startTime && item.startTime > 0 ? item.startTime : 0);
     setIsPlayingUi(false);
+    setOfflineError('');
+    setOfflineDurationSec(item.offlineOnly && item.durationSeconds ? item.durationSeconds : 0);
   }, [item?.id]);
 
-  // Advance foreground progress timer when playing
+  // Advance foreground progress timer ONLY for online iframe player (offline <video> reports real time)
   useEffect(() => {
-    if (!item || !isPlayingUi) return;
+    if (!item || !isPlayingUi || item.offlineOnly) return;
     const timer = setInterval(() => {
       setElapsedSec((prev) => Math.min(totalDurationSec, prev + 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [item?.id, isPlayingUi, totalDurationSec]);
+  }, [item?.id, item?.offlineOnly, isPlayingUi, totalDurationSec]);
 
   // Lock body scroll while player is open
   useEffect(() => {
@@ -228,25 +243,34 @@ export const VideoPlayerModal: React.FC = () => {
     if (!item || item.isTrailer || !item.offlineOnly) {
       setLocalOfflineUrl('');
       setCheckingOfflineBlob(false);
+      setOfflineError('');
       return;
     }
 
     let cancelled = false;
     let objectUrl = '';
     setCheckingOfflineBlob(true);
+    setOfflineError('');
 
     getOfflineVideoRecord(item.id)
       .then((record) => {
         if (cancelled) return;
-        if (record?.blob) {
+        if (record?.blob && record.blob.size >= 1024) {
+          if (record.durationSeconds && record.durationSeconds > 0) {
+            setOfflineDurationSec(record.durationSeconds);
+          }
           objectUrl = URL.createObjectURL(record.blob);
           setLocalOfflineUrl(objectUrl);
         } else {
           setLocalOfflineUrl('');
+          setOfflineError('Offline file is missing or incomplete.');
         }
       })
       .catch(() => {
-        if (!cancelled) setLocalOfflineUrl('');
+        if (!cancelled) {
+          setLocalOfflineUrl('');
+          setOfflineError('Could not load saved offline video.');
+        }
       })
       .finally(() => {
         if (!cancelled) setCheckingOfflineBlob(false);
@@ -258,8 +282,18 @@ export const VideoPlayerModal: React.FC = () => {
     };
   }, [item?.id, item?.isTrailer, item?.offlineOnly]);
 
-  const isPlayingLocalOffline = Boolean(item?.offlineOnly && localOfflineUrl);
-  const missingOfflineBlob = Boolean(item?.offlineOnly && !checkingOfflineBlob && !localOfflineUrl);
+  const isPlayingLocalOffline = Boolean(item?.offlineOnly && localOfflineUrl && !offlineError);
+  const missingOfflineBlob = Boolean(
+    item?.offlineOnly && !checkingOfflineBlob && (!localOfflineUrl || Boolean(offlineError))
+  );
+
+  // Sync volume & mute to real offline <video> element
+  useEffect(() => {
+    const vid = offlineVideoRef.current;
+    if (!vid || !isPlayingLocalOffline) return;
+    vid.volume = Math.max(0, Math.min(1, volume));
+    vid.muted = isMuted || volume === 0;
+  }, [volume, isMuted, isPlayingLocalOffline, localOfflineUrl]);
 
   const trimmedActiveUrl = (activeRawUrl || '').trim();
   const hostInfo = detectVideoHost(trimmedActiveUrl);
@@ -311,7 +345,14 @@ export const VideoPlayerModal: React.FC = () => {
   })();
 
   const safeDownloadUrl = (() => {
-    const candidate = toDirectPlayableVideoUrl((dlMkvUrl || trimmedActiveUrl).trim());
+    const rawCandidate = (dlMkvUrl || trimmedActiveUrl).trim();
+    if (!rawCandidate) return '';
+    const driveId = extractGoogleDriveFileId(rawCandidate);
+    if (driveId) {
+      const safeName = buildSafeVideoFileName(item?.title || 'movie', 'video/mp4');
+      return buildNetlifyDriveDownloadUrl(driveId, safeName);
+    }
+    const candidate = toDirectPlayableVideoUrl(rawCandidate);
     if (!candidate) return '';
     try {
       const parsed = new URL(candidate);
@@ -492,9 +533,34 @@ export const VideoPlayerModal: React.FC = () => {
   };
 
   const handleReload = () => {
+    if (item?.offlineOnly && offlineVideoRef.current) {
+      setOfflineError('');
+      offlineVideoRef.current.load();
+      void offlineVideoRef.current.play().catch(() => {});
+      showToast('Reloading offline video...');
+      return;
+    }
     setReloadNonce((n) => n + 1);
     setIsPlayingUi(false);
     showToast('Reloading player...');
+  };
+
+  const handleDeleteAndRedownload = () => {
+    if (!item) return;
+    const targetItem = {
+      id: item.id,
+      title: item.title,
+      genre: parentMovie?.genre || currentShow?.genre || 'Movie',
+      posterUrl: item.posterUrl,
+      videoUrl: activeRawUrl || item.videoUrl,
+      fileSizeMb: item.fileSizeMb,
+      isEpisode: Boolean(item.episodeNumber),
+      episodeTitle: item.subTitle
+    };
+    const quality = item.quality || '480p';
+    deleteDownload(item.id);
+    closePlayer();
+    startDownload(targetItem, quality, { force: true });
   };
 
   const handleShareItem = async () => {
@@ -598,17 +664,27 @@ export const VideoPlayerModal: React.FC = () => {
             <div className="w-12 h-12 mx-auto rounded-2xl bg-[#E50914]/20 border border-[#E50914]/40 flex items-center justify-center text-[#E50914]">
               <WifiOff className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-bold text-white">Offline Video Not Found</h3>
-            <p className="text-xs text-gray-400">
-              Download this video again to play offline inside MovieKart.
+            <h3 className="text-base font-bold text-white">Offline Video Cannot Play</h3>
+            <p className="text-xs text-gray-300">
+              {offlineError || 'This saved file is missing or corrupt. Delete it and download a fresh playable MP4.'}
             </p>
-            <button
-              type="button"
-              onClick={handleExitPlayer}
-              className="px-5 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white font-bold text-xs cursor-pointer"
-            >
-              Back
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleDeleteAndRedownload}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#E50914] hover:bg-red-700 text-white font-bold text-xs cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete &amp; Re-Download</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExitPlayer}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs cursor-pointer"
+              >
+                Back
+              </button>
+            </div>
           </div>
         ) : !iframeSrc ? (
           <div className="w-full max-w-md mx-auto text-center p-6 space-y-3">
@@ -620,21 +696,76 @@ export const VideoPlayerModal: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* BACKGROUND SOURCE: Embedded Google Drive Preview (/preview) cropped to hide Drive top bar, Drive logo & Drive bottom bar */}
-            <iframe
-              key={streamKey}
-              src={iframeSrc}
-              title={item.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-              allowFullScreen
-              onLoad={() => setIsPlayingUi(true)}
-              style={
-                isYouTube || item.offlineOnly
-                  ? { height: '100%' }
-                  : { height: 'calc(100% + 106px)', marginTop: '-56px' }
-              }
-              className="w-full border-0 bg-black"
-            />
+            {item.offlineOnly ? (
+              /* OFFLINE SOURCE: Real local HTML5 <video> element playing verified MP4 from IndexedDB */
+              <video
+                ref={offlineVideoRef}
+                key={`offline:${item.id}:${reloadNonce}`}
+                src={localOfflineUrl}
+                playsInline
+                preload="auto"
+                autoPlay
+                className="w-full h-full bg-black object-contain"
+                onClick={() => {
+                  const vid = offlineVideoRef.current;
+                  if (!vid) return;
+                  if (vid.paused) {
+                    void vid.play().catch(() => {});
+                  } else {
+                    vid.pause();
+                  }
+                }}
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  if (vid.videoWidth <= 0 || vid.videoHeight <= 0) {
+                    setOfflineError('Saved video has no picture track (corrupt file).');
+                    setIsPlayingUi(false);
+                    return;
+                  }
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    setOfflineDurationSec(vid.duration);
+                  }
+                  vid.volume = Math.max(0, Math.min(1, volume));
+                  vid.muted = isMuted || volume === 0;
+                  setOfflineError('');
+                }}
+                onTimeUpdate={(e) => {
+                  const vid = e.currentTarget;
+                  setElapsedSec(vid.currentTime || 0);
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    setOfflineDurationSec(vid.duration);
+                  }
+                }}
+                onPlay={() => setIsPlayingUi(true)}
+                onPause={() => setIsPlayingUi(false)}
+                onEnded={() => setIsPlayingUi(false)}
+                onVolumeChange={(e) => {
+                  const vid = e.currentTarget;
+                  setVolume(vid.volume);
+                  setIsMuted(vid.muted || vid.volume === 0);
+                }}
+                onError={() => {
+                  setIsPlayingUi(false);
+                  setOfflineError('Offline video failed to decode. Delete and re-download.');
+                }}
+              />
+            ) : (
+              /* BACKGROUND SOURCE: Embedded Google Drive Preview (/preview) cropped to hide Drive top bar, Drive logo & Drive bottom bar */
+              <iframe
+                key={streamKey}
+                src={iframeSrc}
+                title={item.title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowFullScreen
+                onLoad={() => setIsPlayingUi(true)}
+                style={
+                  isYouTube
+                    ? { height: '100%' }
+                    : { height: 'calc(100% + 106px)', marginTop: '-56px' }
+                }
+                className="w-full border-0 bg-black"
+              />
+            )}
 
             {/* FOREGROUND TOP BAR: [← Back small] [Title small] [480p small pill] [720p small pill RED] [1080p small pill] */}
             <div className="absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-2 sm:px-3 py-2 flex items-center justify-between gap-1.5">
@@ -714,9 +845,15 @@ export const VideoPlayerModal: React.FC = () => {
                   type="range"
                   min={0}
                   max={totalDurationSec}
-                  step={1}
-                  value={elapsedSec}
-                  onChange={(e) => setElapsedSec(Number(e.target.value))}
+                  step={item.offlineOnly ? 0.1 : 1}
+                  value={Math.min(elapsedSec, totalDurationSec)}
+                  onChange={(e) => {
+                    const nextTime = Number(e.target.value);
+                    setElapsedSec(nextTime);
+                    if (item.offlineOnly && offlineVideoRef.current) {
+                      offlineVideoRef.current.currentTime = nextTime;
+                    }
+                  }}
                   aria-label="Progress"
                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 />
@@ -727,8 +864,19 @@ export const VideoPlayerModal: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsPlayingUi((p) => !p)}
-                    aria-label={isPlayingUi ? 'Pause timer' : 'Play timer'}
+                    onClick={() => {
+                      if (item.offlineOnly && offlineVideoRef.current) {
+                        const vid = offlineVideoRef.current;
+                        if (vid.paused) {
+                          void vid.play().catch(() => {});
+                        } else {
+                          vid.pause();
+                        }
+                        return;
+                      }
+                      setIsPlayingUi((p) => !p);
+                    }}
+                    aria-label={isPlayingUi ? 'Pause' : 'Play'}
                     className="p-1 rounded hover:bg-white/15 cursor-pointer"
                   >
                     {isPlayingUi ? (
@@ -746,7 +894,13 @@ export const VideoPlayerModal: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setIsMuted((m) => !m)}
+                      onClick={() => {
+                        const nextMuted = !isMuted;
+                        setIsMuted(nextMuted);
+                        if (item.offlineOnly && offlineVideoRef.current) {
+                          offlineVideoRef.current.muted = nextMuted;
+                        }
+                      }}
                       aria-label={isMuted ? 'Unmute' : 'Mute'}
                       className="p-1 rounded hover:bg-white/15 cursor-pointer"
                     >
@@ -766,6 +920,10 @@ export const VideoPlayerModal: React.FC = () => {
                         const val = Number(e.target.value);
                         setVolume(val);
                         setIsMuted(val === 0);
+                        if (item.offlineOnly && offlineVideoRef.current) {
+                          offlineVideoRef.current.volume = val;
+                          offlineVideoRef.current.muted = val === 0;
+                        }
                       }}
                       aria-label="Volume"
                       className="w-12 accent-[#E50914] h-1 cursor-pointer"

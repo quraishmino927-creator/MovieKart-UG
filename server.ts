@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -6,7 +7,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import driveDownloadHandler from './netlify/functions/drive-download.mts';
 import videoProxyHandler from './netlify/functions/video-proxy.mts';
 
@@ -680,6 +681,327 @@ async function startServer() {
       });
     }
   });
+
+  interface MediaProbeInfo {
+    formatName: string;
+    durationSeconds: number;
+    videoCodec: string;
+    audioCodec: string;
+    hasVideo: boolean;
+    hasAudio: boolean;
+    width: number;
+    height: number;
+  }
+
+  function probeMediaUrl(url: string, timeoutMs = 15000): Promise<MediaProbeInfo | null> {
+    return new Promise((resolve) => {
+      const child = spawn(
+        'ffprobe',
+        [
+          '-v', 'error',
+          '-print_format', 'json',
+          '-show_format',
+          '-show_streams',
+          url,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+
+      let stdout = '';
+      let settled = false;
+      const finish = (val: MediaProbeInfo | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        finish(null);
+      }, timeoutMs);
+
+      child.stdout.on('data', (chunk: Buffer) => {
+        if (stdout.length < 200_000) stdout += chunk.toString('utf8');
+      });
+      child.on('error', () => finish(null));
+      child.on('close', (code) => {
+        if (code !== 0 || !stdout.trim()) {
+          finish(null);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout) as {
+            format?: { format_name?: string; duration?: string };
+            streams?: Array<{
+              codec_type?: string;
+              codec_name?: string;
+              width?: number;
+              height?: number;
+            }>;
+          };
+          const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+          const videoStream = streams.find((s) => s.codec_type === 'video');
+          const audioStream = streams.find((s) => s.codec_type === 'audio');
+          const durationNum = Number(parsed.format?.duration || 0);
+          finish({
+            formatName: (parsed.format?.format_name || '').toLowerCase(),
+            durationSeconds: Number.isFinite(durationNum) && durationNum > 0 ? durationNum : 0,
+            videoCodec: (videoStream?.codec_name || '').toLowerCase(),
+            audioCodec: (audioStream?.codec_name || '').toLowerCase(),
+            hasVideo: Boolean(videoStream),
+            hasAudio: Boolean(audioStream),
+            width: Number(videoStream?.width || 0),
+            height: Number(videoStream?.height || 0),
+          });
+        } catch {
+          finish(null);
+        }
+      });
+    });
+  }
+
+  // Verified MP4 Offline Download Proxy: GET /api/download?fileId=FILE_ID (and GET /download?fileId=FILE_ID)
+  // Always returns real ftyp MP4 (H.264 + AAC) bytes so ALL phones/browsers play offline with picture + sound.
+  const handleUniversalDownload = async (req: Request, res: Response, next: NextFunction) => {
+    const fileId = typeof req.query.fileId === 'string' ? req.query.fileId.trim() : '';
+    // Allow SPA navigation to /download when no fileId query param is provided
+    if (req.path === '/download' && !fileId) {
+      next();
+      return;
+    }
+
+    if (!/^[A-Za-z0-9_-]{10,120}$/.test(fileId)) {
+      res.status(400).json({ ok: false, error: 'Missing or invalid Google Drive fileId' });
+      return;
+    }
+
+    const reqAbortController = new AbortController();
+    let ffmpegChild: ReturnType<typeof spawn> | null = null;
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        reqAbortController.abort();
+        if (ffmpegChild && !ffmpegChild.killed) {
+          ffmpegChild.kill('SIGKILL');
+        }
+      }
+    });
+
+    const rawTitle = typeof req.query.filename === 'string' ? req.query.filename : `MovieKart_${fileId.slice(0, 8)}.mp4`;
+    const safeFilename = sanitizeDownloadFilename(rawTitle.toLowerCase().endsWith('.mp4') ? rawTitle : `${rawTitle}.mp4`);
+    const qualityParam = typeof req.query.quality === 'string' ? req.query.quality.toLowerCase() : '480p';
+    const maxWidth = qualityParam.includes('1080') ? 1920 : qualityParam.includes('720') ? 1280 : 854;
+    const isTestClip = req.query.previewSeconds === '5';
+
+    // 1. Validate Drive file is real video (NOT HTML / quota / private) using loopback stream + 64-byte sniff
+    const loopbackBase = `http://127.0.0.1:${PORT}/api/drive-download?fileId=${encodeURIComponent(fileId)}`;
+    let probeSourceBytes = 0;
+    let detectedContainer = 'unknown';
+
+    try {
+      const checkRes = await fetch(loopbackBase, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-127' },
+        signal: reqAbortController.signal,
+      });
+
+      if (!checkRes.ok) {
+        const errJson = (await checkRes.json().catch(() => null)) as { error?: string } | null;
+        res.status(checkRes.status >= 400 ? checkRes.status : 502).json({
+          ok: false,
+          error: errJson?.error || `Download failed (HTTP ${checkRes.status})`,
+        });
+        return;
+      }
+
+      const checkCt = (checkRes.headers.get('content-type') || '').toLowerCase();
+      if (checkCt.includes('text/html') || checkCt.includes('application/json')) {
+        res.status(422).json({
+          ok: false,
+          error: 'Download failed: Google Drive returned HTML instead of a video file.',
+        });
+        return;
+      }
+
+      const cr = checkRes.headers.get('content-range') || '';
+      const crMatch = cr.match(/\/(\d+)$/);
+      if (crMatch?.[1]) probeSourceBytes = Number(crMatch[1]);
+      else {
+        const cl = checkRes.headers.get('content-length') || '';
+        if (/^\d+$/.test(cl)) probeSourceBytes = Number(cl);
+      }
+      detectedContainer = (checkRes.headers.get('x-detected-container') || 'unknown').toLowerCase();
+      await checkRes.body?.cancel().catch(() => {});
+    } catch (err) {
+      if (reqAbortController.signal.aborted) return;
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to connect to Google Drive',
+      });
+      return;
+    }
+
+    // 2. Probe real video & audio codecs via ffprobe
+    const probe = await probeMediaUrl(loopbackBase, 15000);
+    if (reqAbortController.signal.aborted) return;
+
+    const isMp4Container = detectedContainer === 'mp4' || Boolean(probe?.formatName.includes('mp4'));
+    const isH264 = probe?.videoCodec === 'h264';
+    const isAac = !probe?.hasAudio || probe?.audioCodec === 'aac';
+    const isUniversalMp4 = Boolean(probe && isMp4Container && isH264 && isAac && probe.hasVideo && !isTestClip);
+
+    // Common headers exposed to browser download engine
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Container-Verified', 'ftyp');
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Content-Length, Content-Type, Content-Disposition, X-Source-Content-Length, X-Estimated-Bytes, X-Video-Duration-Seconds, X-Video-Codec, X-Audio-Codec, X-Container-Verified'
+    );
+    if (probeSourceBytes > 0) {
+      res.setHeader('X-Source-Content-Length', String(probeSourceBytes));
+    }
+    if (probe?.durationSeconds && probe.durationSeconds > 0) {
+      res.setHeader('X-Video-Duration-Seconds', String(probe.durationSeconds.toFixed(2)));
+    }
+
+    // Case 1: Already a universal H.264 + AAC ftyp MP4 -> stream raw bytes directly at full speed
+    if (isUniversalMp4) {
+      res.setHeader('X-Video-Codec', 'h264');
+      res.setHeader('X-Audio-Codec', probe?.hasAudio ? 'aac' : 'none');
+      try {
+        const directRes = await fetch(loopbackBase, {
+          method: 'GET',
+          signal: reqAbortController.signal,
+        });
+        if (!directRes.ok || !directRes.body) {
+          res.status(502).json({ ok: false, error: 'Failed to stream MP4 from Google Drive.' });
+          return;
+        }
+        const cl = directRes.headers.get('content-length');
+        if (cl && /^\d+$/.test(cl)) {
+          res.setHeader('Content-Length', cl);
+        }
+        const nodeStream = Readable.fromWeb(directRes.body as unknown as NodeWebReadableStream);
+        req.on('close', () => {
+          if (!res.writableEnded) nodeStream.destroy();
+        });
+        nodeStream.on('error', () => {
+          if (!res.headersSent) res.status(502).json({ ok: false, error: 'Stream interrupted' });
+          else res.end();
+        });
+        nodeStream.pipe(res);
+        return;
+      } catch (err) {
+        if (reqAbortController.signal.aborted) return;
+        if (!res.headersSent) {
+          res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'MP4 stream error' });
+        }
+        return;
+      }
+    }
+
+    // Case 2 & 3: MKV / WebM / HEVC / EAC3 / MP3 -> convert via ffmpeg into universal H.264 + AAC ftyp MP4
+    const needsVideoTranscode = !isH264;
+    const ffmpegArgs: string[] = [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-i', loopbackBase,
+    ];
+    if (isTestClip) {
+      ffmpegArgs.push('-t', '5');
+    }
+    ffmpegArgs.push('-map', '0:v:0');
+    if (probe?.hasAudio !== false) {
+      ffmpegArgs.push('-map', '0:a:0?');
+    }
+    if (needsVideoTranscode) {
+      // Mobile-optimized H.264 (yuv420p) — fast ultrafast preset, compact size, plays on every phone & browser
+      ffmpegArgs.push(
+        '-vf', `scale='min(${maxWidth},iw)':-2`,
+        '-c:v', 'libx264',
+        '-preset', 'ultrafast',
+        '-crf', '24',
+        '-pix_fmt', 'yuv420p'
+      );
+    } else {
+      // Instant video copy when already H.264 inside MKV (e.g. RANABAALI 2.48GB)
+      ffmpegArgs.push('-c:v', 'copy');
+    }
+    ffmpegArgs.push(
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-ac', '2',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-f', 'mp4',
+      'pipe:1'
+    );
+
+    const estimatedBytes =
+      probe?.durationSeconds && probe.durationSeconds > 0
+        ? Math.round(
+            needsVideoTranscode
+              ? probe.durationSeconds * (maxWidth >= 1280 ? 180_000 : 85_000)
+              : probeSourceBytes > 0
+                ? probeSourceBytes * 1.02
+                : probe.durationSeconds * 220_000
+          )
+        : probeSourceBytes;
+
+    if (estimatedBytes > 0) {
+      res.setHeader('X-Estimated-Bytes', String(estimatedBytes));
+    }
+    res.setHeader('X-Video-Codec', 'h264');
+    res.setHeader('X-Audio-Codec', probe?.hasAudio === false ? 'none' : 'aac');
+
+    const child = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+    ffmpegChild = child;
+
+    let firstChunkSent = false;
+    let stderrBuf = '';
+
+    child.stderr.on('data', (d: Buffer) => {
+      if (stderrBuf.length < 2000) stderrBuf += d.toString('utf8');
+    });
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (reqAbortController.signal.aborted || res.writableEnded) return;
+      firstChunkSent = true;
+      const ok = res.write(chunk);
+      if (!ok) {
+        child.stdout.pause();
+        res.once('drain', () => {
+          if (!child.killed) child.stdout.resume();
+        });
+      }
+    });
+
+    child.on('error', (err) => {
+      if (reqAbortController.signal.aborted) return;
+      if (!firstChunkSent && !res.headersSent) {
+        res.status(502).json({ ok: false, error: `Video converter unavailable: ${err.message}` });
+      } else {
+        res.end();
+      }
+    });
+
+    child.on('close', (code) => {
+      if (reqAbortController.signal.aborted) return;
+      if (code !== 0 && !firstChunkSent && !res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          error: stderrBuf.trim() || `Video conversion failed (exit ${code})`,
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  };
+
+  app.get('/api/download', handleUniversalDownload);
+  app.get('/download', handleUniversalDownload);
 
   app.all(['/api/drive-download', '/.netlify/functions/drive-download'], async (req: Request, res: Response) => {
     const reqAbortController = new AbortController();

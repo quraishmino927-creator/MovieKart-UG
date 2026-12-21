@@ -204,6 +204,104 @@ function extractConfirmDownloadUrl(html: string, fileId: string, cookieHeader: s
   return null;
 }
 
+const DRIVE_API_KEY = (typeof process !== 'undefined' ? process.env?.GOOGLE_DRIVE_API_KEY || '' : '').trim();
+
+function detectContainerFromBytes(head: Uint8Array): {
+  kind: 'html' | 'json' | 'mp4' | 'mkv' | 'webm' | 'unknown';
+  mimeType: string;
+} {
+  if (head.length === 0) return { kind: 'unknown', mimeType: 'application/octet-stream' };
+
+  // Decode up to 64 bytes for HTML / JSON sniffing (skip leading whitespace / BOM)
+  const sample = new TextDecoder('utf-8', { fatal: false }).decode(head.subarray(0, 64)).trimStart().toLowerCase();
+  if (
+    sample.startsWith('<!doctype') ||
+    sample.startsWith('<html') ||
+    sample.startsWith('<head') ||
+    sample.startsWith('<body') ||
+    sample.startsWith('<script') ||
+    sample.startsWith('<!--')
+  ) {
+    return { kind: 'html', mimeType: 'text/html' };
+  }
+  if (sample.startsWith('{"error"') || sample.startsWith('{"status"')) {
+    return { kind: 'json', mimeType: 'application/json' };
+  }
+
+  // ISO BMFF / MP4: bytes 4..8 == 'ftyp'
+  if (
+    head.length >= 8 &&
+    head[4] === 0x66 && // f
+    head[5] === 0x74 && // t
+    head[6] === 0x79 && // y
+    head[7] === 0x70    // p
+  ) {
+    return { kind: 'mp4', mimeType: 'video/mp4' };
+  }
+
+  // EBML (Matroska / WebM): 0x1A 0x45 0xDF 0xA3
+  if (
+    head.length >= 4 &&
+    head[0] === 0x1a &&
+    head[1] === 0x45 &&
+    head[2] === 0xdf &&
+    head[3] === 0xa3
+  ) {
+    const ebmlText = new TextDecoder('ascii', { fatal: false }).decode(head.subarray(0, 64)).toLowerCase();
+    if (ebmlText.includes('webm')) {
+      return { kind: 'webm', mimeType: 'video/webm' };
+    }
+    return { kind: 'mkv', mimeType: 'video/x-matroska' };
+  }
+
+  return { kind: 'unknown', mimeType: 'application/octet-stream' };
+}
+
+async function fetchFromDriveApiV3(
+  fileId: string,
+  rangeHeader: string | null,
+  signal: AbortSignal
+): Promise<Response | null> {
+  if (!DRIVE_API_KEY) return null;
+
+  const apiUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&acknowledgeAbuse=true&key=${encodeURIComponent(DRIVE_API_KEY)}`;
+  const headers: Record<string, string> = {
+    'User-Agent': DESKTOP_UA,
+    Accept: '*/*',
+  };
+  if (rangeHeader) headers.Range = rangeHeader;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(apiUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        signal,
+        headers,
+      });
+      if (res.ok && res.body) {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('text/html') && !ct.includes('application/json')) {
+          return res;
+        }
+        await res.body.cancel().catch(() => {});
+      } else if ((res.status === 403 || res.status === 429) && attempt === 0) {
+        // Retry once on transient quota/403
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      } else {
+        await res.body?.cancel().catch(() => {});
+        return null;
+      }
+    } catch {
+      if (signal.aborted) throw new Error('Aborted');
+      if (attempt === 1) return null;
+    }
+  }
+  return null;
+}
+
 export default async function handler(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
@@ -221,68 +319,93 @@ export default async function handler(req: Request): Promise<Response> {
     return jsonError(req, 400, 'Missing or invalid Google Drive fileId');
   }
 
-  const initialDriveUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
   const rangeHeader = req.headers.get('range');
 
   try {
-    let cookieHeader = '';
-    const firstHeaders: Record<string, string> = {
-      'User-Agent': DESKTOP_UA,
-      Accept: '*/*',
-    };
-    if (rangeHeader) {
-      firstHeaders.Range = rangeHeader;
-    }
+    // 1. Prefer Google Drive API v3 (alt=media&key=...) when GOOGLE_DRIVE_API_KEY is configured
+    let upstream: Response | null = await fetchFromDriveApiV3(fileId, rangeHeader, req.signal);
+    let contentType = upstream ? (upstream.headers.get('content-type') || '').toLowerCase() : '';
 
-    let upstream = await fetch(initialDriveUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: req.signal,
-      headers: firstHeaders,
-    });
-
-    cookieHeader = collectCookieHeader(upstream, cookieHeader);
-    let contentType = (upstream.headers.get('content-type') || '').toLowerCase();
-
-    // If Drive returned HTML (virus-scan confirmation for >100MB files or quota/error page)
-    if (contentType.includes('text/html')) {
-      const html = await upstream.text();
-
-      const htmlError = detectDriveHtmlError(html);
-      if (htmlError) {
-        return jsonError(req, htmlError.status, htmlError.error);
-      }
-
-      const confirmUrl = extractConfirmDownloadUrl(html, fileId, cookieHeader);
-      if (!confirmUrl) {
-        return jsonError(req, 429, 'Drive quota');
-      }
-
-      const confirmHeaders: Record<string, string> = {
+    // 2. Fallback to cookie + virus-scan confirmation token flow
+    if (!upstream) {
+      const initialDriveUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+      let cookieHeader = '';
+      const firstHeaders: Record<string, string> = {
         'User-Agent': DESKTOP_UA,
         Accept: '*/*',
       };
-      if (cookieHeader) {
-        confirmHeaders.Cookie = cookieHeader;
-      }
       if (rangeHeader) {
-        confirmHeaders.Range = rangeHeader;
+        firstHeaders.Range = rangeHeader;
       }
 
-      upstream = await fetch(confirmUrl, {
+      upstream = await fetch(initialDriveUrl, {
         method: 'GET',
         redirect: 'follow',
         signal: req.signal,
-        headers: confirmHeaders,
+        headers: firstHeaders,
       });
 
+      cookieHeader = collectCookieHeader(upstream, cookieHeader);
       contentType = (upstream.headers.get('content-type') || '').toLowerCase();
 
-      // Still HTML after confirmation -> Drive quota or blocked access (NEVER return fake video!)
+      // If Drive returned HTML (virus-scan confirmation for >100MB files or quota/error page)
       if (contentType.includes('text/html')) {
-        const secondHtml = await upstream.text();
-        const secondError = detectDriveHtmlError(secondHtml);
-        return jsonError(req, secondError?.status ?? 429, secondError?.error ?? 'Drive quota');
+        const html = await upstream.text();
+
+        const htmlError = detectDriveHtmlError(html);
+        if (htmlError) {
+          return jsonError(req, htmlError.status, htmlError.error);
+        }
+
+        const confirmUrl = extractConfirmDownloadUrl(html, fileId, cookieHeader);
+        if (!confirmUrl) {
+          return jsonError(req, 429, 'Drive quota');
+        }
+
+        const confirmHeaders: Record<string, string> = {
+          'User-Agent': DESKTOP_UA,
+          Accept: '*/*',
+        };
+        if (cookieHeader) {
+          confirmHeaders.Cookie = cookieHeader;
+        }
+        if (rangeHeader) {
+          confirmHeaders.Range = rangeHeader;
+        }
+
+        upstream = await fetch(confirmUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: req.signal,
+          headers: confirmHeaders,
+        });
+
+        contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+
+        // Still HTML after confirmation -> retry once with direct usercontent confirm=t
+        if (contentType.includes('text/html')) {
+          const secondHtml = await upstream.text();
+          const secondError = detectDriveHtmlError(secondHtml);
+          if (secondError) {
+            return jsonError(req, secondError.status, secondError.error);
+          }
+
+          const retryUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
+          const retryRes = await fetch(retryUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: req.signal,
+            headers: confirmHeaders,
+          });
+          const retryCt = (retryRes.headers.get('content-type') || '').toLowerCase();
+          if (retryCt.includes('text/html')) {
+            const retryHtml = await retryRes.text();
+            const retryErr = detectDriveHtmlError(retryHtml);
+            return jsonError(req, retryErr?.status ?? 429, retryErr?.error ?? 'Google Drive returned HTML instead of video.');
+          }
+          upstream = retryRes;
+          contentType = retryCt;
+        }
       }
     }
 
@@ -293,8 +416,73 @@ export default async function handler(req: Request): Promise<Response> {
       return jsonError(req, upstream.status >= 400 ? upstream.status : 502, `Video stream error (HTTP ${upstream.status})`);
     }
 
+    if (req.method === 'HEAD') {
+      const normalizedType = contentType.split(';')[0].trim();
+      const responseHeaders = buildCorsHeaders(req, {
+        'Content-Type': normalizedType.startsWith('video/') ? normalizedType : 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+        'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+      });
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength && /^\d+$/.test(contentLength)) responseHeaders.set('Content-Length', contentLength);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) responseHeaders.set('Content-Range', contentRange);
+      await upstream.body.cancel().catch(() => {});
+      return new Response(null, {
+        status: upstream.status === 206 ? 206 : 200,
+        headers: responseHeaders,
+      });
+    }
+
+    // Peek the first bytes to GUARANTEE we never stream HTML and report the REAL container type
+    const reader = upstream.body.getReader();
+    let peekChunks: Uint8Array[] = [];
+    let peekLen = 0;
+    let streamDone = false;
+
+    while (peekLen < 64) {
+      const { done, value } = await reader.read();
+      if (done) {
+        streamDone = true;
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        peekChunks.push(value);
+        peekLen += value.byteLength;
+      }
+    }
+
+    if (peekLen === 0) {
+      reader.releaseLock();
+      return jsonError(req, 502, 'Google Drive returned an empty file.');
+    }
+
+    const combinedHead = new Uint8Array(peekLen);
+    let offset = 0;
+    for (const c of peekChunks) {
+      combinedHead.set(c, offset);
+      offset += c.byteLength;
+    }
+
+    const detected = detectContainerFromBytes(combinedHead);
+    if (detected.kind === 'html' || detected.kind === 'json') {
+      await reader.cancel().catch(() => {});
+      return jsonError(
+        req,
+        422,
+        'Download failed: Google Drive returned a webpage instead of a video file.'
+      );
+    }
+
     const normalizedType = contentType.split(';')[0].trim();
-    const outContentType = normalizedType.startsWith('video/') ? normalizedType : 'video/mp4';
+    const outContentType =
+      detected.kind !== 'unknown'
+        ? detected.mimeType
+        : normalizedType.startsWith('video/')
+          ? normalizedType
+          : 'application/octet-stream';
 
     const responseHeaders = buildCorsHeaders(req, {
       'Content-Type': outContentType,
@@ -302,6 +490,7 @@ export default async function handler(req: Request): Promise<Response> {
       'X-Accel-Buffering': 'no',
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+      'X-Detected-Container': detected.kind,
     });
 
     const contentLength = upstream.headers.get('content-length');
@@ -323,19 +512,38 @@ export default async function handler(req: Request): Promise<Response> {
       }
     }
 
-    if (req.method === 'HEAD') {
-      try {
-        await upstream.body.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      return new Response(null, {
-        status: upstream.status === 206 ? 206 : 200,
-        headers: responseHeaders,
-      });
-    }
+    const replayedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(combinedHead);
+        if (streamDone) {
+          controller.close();
+          reader.releaseLock();
+        }
+      },
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            reader.releaseLock();
+            return;
+          }
+          if (value) controller.enqueue(value);
+        } catch (err) {
+          controller.error(err);
+          reader.releaseLock();
+        }
+      },
+      async cancel(reason) {
+        try {
+          await reader.cancel(reason);
+        } catch {
+          // ignore
+        }
+      },
+    });
 
-    return new Response(upstream.body, {
+    return new Response(replayedStream, {
       status: upstream.status === 206 ? 206 : 200,
       headers: responseHeaders,
     });

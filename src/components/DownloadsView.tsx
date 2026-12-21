@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import {
   formatBytes,
+  formatGigabytes,
   formatMegabytes,
   requestPersistentStorage
 } from '../lib/offlineDownloads';
@@ -44,11 +45,9 @@ export const DownloadsView: React.FC = () => {
     void refreshDeviceStorage();
   }, [refreshDeviceStorage, downloads.length]);
 
-  const completedDownloads = downloads.filter((d) => d.status === 'completed');
-  const verifiedOfflineDownloads = completedDownloads.filter((d) => d.hasLocalBlob);
-  const activeDownloads = downloads.filter(
-    (d) => d.status === 'downloading' || d.status === 'paused' || d.status === 'error'
-  );
+  const completedDownloads = downloads.filter((d) => d.status === 'completed' && d.hasLocalBlob);
+  const verifiedOfflineDownloads = completedDownloads;
+  const activeDownloads = downloads.filter((d) => d.status !== 'completed' || !d.hasLocalBlob);
 
   // Real phone storage readings from IndexedDB + StorageManager API
   const moviesBytes = deviceStorage?.moviesBytes ?? 0;
@@ -124,10 +123,11 @@ export const DownloadsView: React.FC = () => {
           {downloads.length > 0 && (
             <button
               onClick={clearAllDownloads}
-              className="p-2.5 rounded-xl bg-white/5 hover:bg-red-600/20 text-gray-400 hover:text-red-400 border border-white/10 transition-colors cursor-pointer"
-              title="Delete all offline movies to free space"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-red-600/20 text-gray-200 hover:text-red-300 border border-white/10 text-xs font-bold transition-colors cursor-pointer"
+              title="Delete all offline files to free space"
             >
               <Trash2 className="w-4 h-4" />
+              <span>Delete All</span>
             </button>
           )}
         </div>
@@ -154,7 +154,10 @@ export const DownloadsView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 text-gray-200">
             <HardDrive className="w-4 h-4 text-red-500 shrink-0" />
             <span className="text-xs sm:text-sm font-bold text-white">
-              Storage Used: <span className="font-mono text-red-400">{formatMegabytes(moviesBytes)}</span>
+              Storage Used:{' '}
+              <span className="font-mono text-red-400">
+                {formatMegabytes(moviesBytes)} ({formatGigabytes(moviesBytes)})
+              </span>
             </span>
             {deviceStorage?.isPersisted ? (
               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
@@ -212,7 +215,7 @@ export const DownloadsView: React.FC = () => {
               Offline Movies
             </p>
             <p className="text-xs sm:text-sm font-bold font-mono text-white mt-0.5">
-              {formatMegabytes(moviesBytes)} ({verifiedOfflineDownloads.length})
+              {formatMegabytes(moviesBytes)} · {formatGigabytes(moviesBytes)} ({verifiedOfflineDownloads.length})
             </p>
           </div>
 
@@ -293,10 +296,10 @@ export const DownloadsView: React.FC = () => {
                       />
                     </div>
 
-                    {isError && item.errorMessage && (
+                    {isError && (
                       <p className="text-[11px] text-red-400 flex items-center gap-1 mb-1.5 line-clamp-2">
                         <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>{item.errorMessage}</span>
+                        <span>{item.errorMessage || 'Download failed - Tap to retry'}</span>
                       </p>
                     )}
 
@@ -309,7 +312,9 @@ export const DownloadsView: React.FC = () => {
                             {item.speedMbps > 0 ? ` • ${item.speedMbps} MB/s` : ''}
                           </>
                         ) : isError ? (
-                          'Tap Retry to try again'
+                          'Download failed - Tap to retry'
+                        ) : item.status === 'completed' && !item.hasLocalBlob ? (
+                          'Broken or missing file - Tap Retry'
                         ) : (
                           `Paused • Downloaded ${downloadedMb}`
                         )}
@@ -407,9 +412,9 @@ export const DownloadsView: React.FC = () => {
                       <p className="text-xs text-gray-300 mt-0.5 font-mono">
                         {realSizeLabel} · {item.quality}
                       </p>
-                      <p className="text-[10px] text-gray-500 mt-0.5">
+                      <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">
                         {hasRealFile
-                          ? `Downloaded ${item.downloadedAt || 'Recently'}`
+                          ? `Ready to play offline · ${item.downloadedAt || 'Saved'}`
                           : 'Re-download to save real offline video'}
                       </p>
                     </div>

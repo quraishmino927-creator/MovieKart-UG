@@ -166,7 +166,8 @@ interface MovieContextType {
           isEpisode?: boolean;
           episodeTitle?: string;
         },
-    quality?: string
+    quality?: string,
+    options?: { force?: boolean }
   ) => void;
   pauseDownload: (id: string) => void;
   resumeDownload: (id: string) => void;
@@ -2097,15 +2098,24 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           isEpisode?: boolean;
           episodeTitle?: string;
         },
-    quality: string = '1080p FHD'
+    quality: string = '1080p FHD',
+    options?: { force?: boolean }
   ) => {
+    const force = Boolean(options?.force);
     const existing = downloads.find((d) => d.movieId === item.id);
-    if (existing && existing.status === 'completed' && existing.hasLocalBlob) {
+    if (!force && existing && existing.status === 'completed' && existing.hasLocalBlob) {
       showToast(`"${item.title}" is already saved on your phone.`);
       return;
     }
 
-    if (activeDownloadControllersRef.current.has(item.id)) {
+    if (force) {
+      const prevController = activeDownloadControllersRef.current.get(item.id);
+      if (prevController) {
+        prevController.abort();
+        activeDownloadControllersRef.current.delete(item.id);
+      }
+      void deleteOfflineVideoBlob(item.id);
+    } else if (activeDownloadControllersRef.current.has(item.id)) {
       showToast(`"${item.title}" is already downloading.`);
       return;
     }
@@ -2184,14 +2194,15 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
         if (controller.signal.aborted) return;
 
-        // Save real video Blob inside IndexedDB (key = movieId) for 100% in-website offline play
+        // Save verified playable MP4 Blob inside IndexedDB (key = movieId) for 100% in-website offline play
         await saveOfflineVideoBlob({
           id: item.id,
           blob: result.blob,
           sizeBytes: result.sizeBytes,
           mimeType: result.mimeType,
           fileName: result.fileName,
-          savedAt: Date.now()
+          savedAt: Date.now(),
+          durationSeconds: result.durationSeconds
         });
 
         const realMb = +(result.sizeBytes / (1024 * 1024)).toFixed(2);
@@ -2214,6 +2225,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   totalBytes: result.sizeBytes,
                   mimeType: result.mimeType,
                   fileName: result.fileName,
+                  durationSeconds: result.durationSeconds,
                   hasLocalBlob: true,
                   errorMessage: undefined,
                   downloadedAt: nowLabel
@@ -2228,21 +2240,31 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         );
       } catch (err) {
         if (controller.signal.aborted) return;
-        const message =
-          err instanceof Error ? err.message : 'Download failed. Check your connection and try again.';
+        const rawMessage = err instanceof Error ? err.message : '';
+        const friendlyMessage = rawMessage
+          ? rawMessage.toLowerCase().startsWith('download failed')
+            ? `${rawMessage} - Tap to retry`
+            : `Download failed - Tap to retry (${rawMessage})`
+          : 'Download failed - Tap to retry';
+
+        // Delete any broken or partial offline file automatically
+        void deleteOfflineVideoBlob(item.id).then(() => refreshDeviceStorage());
+
         setDownloads((prev) =>
           prev.map((d) =>
             d.movieId === item.id
               ? {
                   ...d,
+                  progress: 0,
                   status: 'error',
                   speedMbps: 0,
-                  errorMessage: message
+                  hasLocalBlob: false,
+                  errorMessage: friendlyMessage
                 }
               : d
           )
         );
-        showToast(`Download failed: ${message}`);
+        showToast('Download failed - Tap to retry');
       } finally {
         activeDownloadControllersRef.current.delete(item.id);
       }
@@ -2275,7 +2297,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         isEpisode: existing.isEpisode,
         episodeTitle: existing.episodeTitle
       },
-      existing.quality
+      existing.quality,
+      { force: true }
     );
   };
 
@@ -2394,6 +2417,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       quality: item.quality,
       vjTracks: matchedMovie?.vjTracks,
       fileSizeMb: item.fileSizeMb,
+      durationSeconds: item.durationSeconds,
       offlineOnly: true
     });
   };

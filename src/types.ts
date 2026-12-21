@@ -411,6 +411,7 @@ export interface PlayableItem {
   quality?: string;
   vjTracks?: VJTrack[];
   fileSizeMb?: number;
+  durationSeconds?: number;
   isTrailer?: boolean;
   isMusicVideo?: boolean;
   musicVideoId?: string;
@@ -455,6 +456,7 @@ export interface DownloadItem {
   quality: string;
   fileSizeMb: number;
   fileSizeBytes?: number;
+  durationSeconds?: number;
   downloadedBytes?: number;
   totalBytes?: number;
   mimeType?: string;

@@ -32,6 +32,7 @@ export interface OfflineVideoMeta {
   mimeType: string;
   fileName: string;
   savedAt: number;
+  durationSeconds?: number;
 }
 
 export interface OfflineVideoRecord extends OfflineVideoMeta {
@@ -79,6 +80,7 @@ export interface RealDownloadResult {
   sizeBytes: number;
   mimeType: string;
   fileName: string;
+  durationSeconds?: number;
 }
 
 export function formatBytes(bytes?: number | null): string {
@@ -101,6 +103,13 @@ export function formatMegabytes(bytes?: number | null): string {
   if (mb < 1) return `${Math.max(0.1, mb).toFixed(1)} MB`;
   if (mb < 100) return `${mb.toFixed(1)} MB`;
   return `${Math.round(mb)} MB`;
+}
+
+/** Exact GB display (e.g., 248 MB -> "0.24 GB", never rounded up to "2 GB") */
+export function formatGigabytes(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0.00 GB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  return `${gb.toFixed(2)} GB`;
 }
 
 export function buildSafeVideoFileName(title: string, mimeType = 'video/mp4'): string {
@@ -149,8 +158,10 @@ export function extractGoogleDriveFileId(rawUrl: string): string | null {
   return null;
 }
 
-export function buildNetlifyDriveDownloadUrl(fileId: string): string {
-  return `/api/drive-download?fileId=${encodeURIComponent(fileId)}`;
+export function buildNetlifyDriveDownloadUrl(fileId: string, filename?: string): string {
+  let url = `/api/download?fileId=${encodeURIComponent(fileId)}`;
+  if (filename) url += `&filename=${encodeURIComponent(filename)}`;
+  return url;
 }
 
 /**
@@ -417,12 +428,13 @@ export async function saveOfflineVideoBlob(record: OfflineVideoRecord): Promise<
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([BLOBS_STORE, META_STORE], 'readwrite');
     tx.objectStore(BLOBS_STORE).put({ id: record.id, blob: record.blob });
-    const meta: OfflineVideoMeta = {
+      const meta: OfflineVideoMeta = {
       id: record.id,
       sizeBytes: record.sizeBytes,
       mimeType: record.mimeType,
       fileName: record.fileName,
       savedAt: record.savedAt,
+      durationSeconds: record.durationSeconds,
     };
     tx.objectStore(META_STORE).put(meta);
 
@@ -480,6 +492,7 @@ export async function getOfflineVideoRecord(id: string): Promise<OfflineVideoRec
           mimeType,
           fileName: metaResult?.fileName || buildSafeVideoFileName(id, mimeType),
           savedAt: metaResult?.savedAt || Date.now(),
+          durationSeconds: metaResult?.durationSeconds,
         });
       };
 
@@ -688,10 +701,10 @@ async function fetchVideoStreamForOffline(
     throw new Error('YouTube videos cannot be saved offline. Use a Google Drive or MP4 link.');
   }
 
-  // 1. Google Drive URL -> ALWAYS fetch via Netlify Function proxy (NEVER direct drive.google.com)
+  // 1. Google Drive URL -> ALWAYS fetch via backend MP4 proxy /api/download?fileId=... (NEVER direct drive.google.com)
   const driveFileId = extractGoogleDriveFileId(trimmed);
   if (driveFileId) {
-    const fnUrl = buildNetlifyDriveDownloadUrl(driveFileId);
+    const fnUrl = buildNetlifyDriveDownloadUrl(driveFileId, fileName);
     const res = await fetch(fnUrl, {
       method: 'GET',
       signal,
@@ -705,10 +718,10 @@ async function fetchVideoStreamForOffline(
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (ct.includes('application/json')) {
       const data = await res.json().catch(() => null);
-      throw new Error(data?.error || 'Drive quota');
+      throw new Error(data?.error || 'Download failed');
     }
-    if (ct.includes('text/html')) {
-      throw new Error('Drive quota');
+    if (ct.includes('text/html') || !ct.startsWith('video/')) {
+      throw new Error('Download failed: server did not return a valid video/mp4 file.');
     }
 
     return res;
@@ -761,8 +774,114 @@ async function fetchVideoStreamForOffline(
 }
 
 /**
- * Downloads real video bytes using ReadableStream reader and reports exact progress:
- * progress = downloadedBytes / totalBytes * 100
+ * Strict verification before marking ANY offline download as "Saved for Offline Play":
+ * 1. Must NOT be HTML/JSON/empty
+ * 2. First bytes must contain valid MP4 'ftyp' box header
+ * 3. Must decode in a detached <video> element with videoWidth > 0, videoHeight > 0, and duration > 0
+ */
+export async function verifyPlayableMp4Blob(
+  blob: Blob,
+  hintDurationSeconds?: number
+): Promise<{ durationSeconds: number; width: number; height: number }> {
+  if (!blob || blob.size < 1024) {
+    throw new Error('Download failed - file is empty or too small.');
+  }
+
+  // 1. Check first 64 bytes for HTML / JSON vs real MP4 ftyp header
+  const headBuf = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+  const headText = new TextDecoder('utf-8', { fatal: false }).decode(headBuf).trimStart().toLowerCase();
+  if (
+    headText.startsWith('<!doctype') ||
+    headText.startsWith('<html') ||
+    headText.startsWith('<head') ||
+    headText.startsWith('<body') ||
+    headText.startsWith('{"error"')
+  ) {
+    throw new Error('Download failed - received a webpage instead of MP4 video.');
+  }
+
+  const hasFtyp =
+    headBuf.length >= 8 &&
+    headBuf[4] === 0x66 &&
+    headBuf[5] === 0x74 &&
+    headBuf[6] === 0x79 &&
+    headBuf[7] === 0x70;
+
+  if (!hasFtyp) {
+    throw new Error('Download failed - file is missing MP4 ftyp header.');
+  }
+
+  // 2. Verify browser can actually decode video track + duration > 0
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return {
+      durationSeconds: hintDurationSeconds && hintDurationSeconds > 0 ? hintDurationSeconds : 0,
+      width: 0,
+      height: 0,
+    };
+  }
+
+  const mp4Blob = blob.type === 'video/mp4' ? blob : new Blob([blob], { type: 'video/mp4' });
+  const testUrl = URL.createObjectURL(mp4Blob);
+  try {
+    return await new Promise<{ durationSeconds: number; width: number; height: number }>(
+      (resolve, reject) => {
+        const video = document.createElement('video');
+        video.preload = 'metadata';
+        video.muted = true;
+        video.playsInline = true;
+        let settled = false;
+
+        const cleanup = () => {
+          clearTimeout(timer);
+          video.removeAttribute('src');
+          video.load();
+        };
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Download failed - video verification timed out.'));
+        }, 12000);
+
+        video.onloadedmetadata = () => {
+          if (settled) return;
+          settled = true;
+          const nativeDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+          const durationSeconds = nativeDur || (hintDurationSeconds && hintDurationSeconds > 0 ? hintDurationSeconds : 0);
+          const width = video.videoWidth || 0;
+          const height = video.videoHeight || 0;
+          cleanup();
+
+          if (durationSeconds <= 0) {
+            reject(new Error('Download failed - video duration is 0:00.'));
+            return;
+          }
+          if (width <= 0 || height <= 0) {
+            reject(new Error('Download failed - file has no playable video track.'));
+            return;
+          }
+          resolve({ durationSeconds, width, height });
+        };
+
+        video.onerror = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Download failed - device could not play this video file.'));
+        };
+
+        video.src = testUrl;
+      }
+    );
+  } finally {
+    URL.revokeObjectURL(testUrl);
+  }
+}
+
+/**
+ * Downloads real MP4 bytes using ReadableStream reader, verifies ftyp + real video track/duration,
+ * and reports exact progress: Downloaded MB / Total MB, %, MB/s.
  */
 export async function downloadVideoWithProgress(params: {
   videoUrl: string;
@@ -778,30 +897,39 @@ export async function downloadVideoWithProgress(params: {
     .split(';')[0]
     .trim()
     .toLowerCase();
-  const mimeType = rawContentType.startsWith('video/') ? rawContentType : 'video/mp4';
+  if (!rawContentType.startsWith('video/')) {
+    throw new Error('Download failed - server did not return video/mp4.');
+  }
+  const mimeType = 'video/mp4';
   const fileName = buildSafeVideoFileName(title, mimeType);
 
   const contentLengthHeader = response.headers.get('content-length');
-  const parsedTotal = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+  const estimatedHeader = response.headers.get('x-estimated-bytes');
+  const sourceLengthHeader = response.headers.get('x-source-content-length');
+  const durationHeader = response.headers.get('x-video-duration-seconds');
+  const serverDuration = durationHeader && Number.isFinite(Number(durationHeader)) && Number(durationHeader) > 0
+    ? Number(durationHeader)
+    : undefined;
+
+  const parsedTotal = Number(contentLengthHeader || estimatedHeader || sourceLengthHeader || NaN);
   const totalBytes = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : null;
 
   if (!response.body) {
     const blob = await response.blob();
-    if (blob.size === 0) {
-      throw new Error('Downloaded video file was empty.');
-    }
-    const videoBlob = blob.type.startsWith('video/') ? blob : new Blob([blob], { type: mimeType });
+    const mp4Blob = blob.type === 'video/mp4' ? blob : new Blob([blob], { type: mimeType });
+    const verified = await verifyPlayableMp4Blob(mp4Blob, serverDuration);
     onProgress({
-      downloadedBytes: videoBlob.size,
-      totalBytes: videoBlob.size,
+      downloadedBytes: mp4Blob.size,
+      totalBytes: mp4Blob.size,
       progress: 100,
       speedMbps: 0,
     });
     return {
-      blob: videoBlob,
-      sizeBytes: videoBlob.size,
+      blob: mp4Blob,
+      sizeBytes: mp4Blob.size,
       mimeType,
       fileName,
+      durationSeconds: verified.durationSeconds,
     };
   }
 
@@ -810,8 +938,9 @@ export async function downloadVideoWithProgress(params: {
   let downloadedBytes = 0;
   let lastReportTime = performance.now();
   let lastReportedBytes = 0;
+  let checkedMagic = false;
 
-  // Report initial totalBytes as soon as headers arrive so UI immediately shows "Downloaded 0 MB / 450 MB"
+  // Report initial totalBytes as soon as headers arrive
   onProgress({
     downloadedBytes: 0,
     totalBytes,
@@ -824,6 +953,22 @@ export async function downloadVideoWithProgress(params: {
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
+        // Fail fast on the very first chunk if upstream somehow sent HTML or non-MP4 bytes
+        if (!checkedMagic && value.byteLength >= 8) {
+          checkedMagic = true;
+          const headText = new TextDecoder('utf-8', { fatal: false }).decode(value.subarray(0, 32)).trimStart().toLowerCase();
+          if (headText.startsWith('<!doctype') || headText.startsWith('<html') || headText.startsWith('{"error"')) {
+            await reader.cancel().catch(() => {});
+            throw new Error('Download failed - received webpage instead of MP4 video.');
+          }
+          const hasFtyp =
+            value[4] === 0x66 && value[5] === 0x74 && value[6] === 0x79 && value[7] === 0x70;
+          if (!hasFtyp) {
+            await reader.cancel().catch(() => {});
+            throw new Error('Download failed - invalid MP4 header.');
+          }
+        }
+
         chunks.push(value);
         downloadedBytes += value.byteLength;
 
@@ -854,8 +999,11 @@ export async function downloadVideoWithProgress(params: {
 
   const blob = new Blob(chunks, { type: mimeType });
   if (blob.size === 0) {
-    throw new Error('Downloaded video file was empty.');
+    throw new Error('Download failed - downloaded file was empty.');
   }
+
+  // Strictly verify ftyp MP4 header + real video dimensions + duration > 0 BEFORE returning!
+  const verified = await verifyPlayableMp4Blob(blob, serverDuration);
 
   onProgress({
     downloadedBytes: blob.size,
@@ -869,5 +1017,6 @@ export async function downloadVideoWithProgress(params: {
     sizeBytes: blob.size,
     mimeType,
     fileName,
+    durationSeconds: verified.durationSeconds,
   };
 }
