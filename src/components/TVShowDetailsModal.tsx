@@ -33,6 +33,7 @@ export const TVShowDetailsModal: React.FC = () => {
     isInWatchlist,
     startDownload,
     getDownloadStatus,
+    downloadsEnabled,
     rateTVShow,
     currentUser,
     setActiveTab,
@@ -600,36 +601,45 @@ export const TVShowDetailsModal: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDownloadEpisode(ep);
-                        }}
-                        disabled={isDownloaded || isDownloading}
-                        title={
-                          isDownloaded
-                            ? 'Downloaded'
-                            : isDownloading
-                            ? `Downloading ${epDownload?.progress}%`
-                            : 'Download Episode'
-                        }
-                        className={`p-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                          isDownloaded
-                            ? 'bg-emerald-600/20 text-emerald-400 border-emerald-500/30'
-                            : isDownloading
-                            ? 'bg-amber-600/20 text-amber-300 border-amber-500/30'
-                            : 'bg-white/5 hover:bg-white/10 text-gray-300 border-white/10'
-                        }`}
-                      >
-                        {isDownloaded ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                        ) : isDownloading ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                        ) : (
-                          <Download className="w-4 h-4" />
-                        )}
-                      </button>
+                      {downloadsEnabled ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadEpisode(ep);
+                          }}
+                          disabled={isDownloaded || isDownloading}
+                          title={
+                            isDownloaded
+                              ? 'Downloaded'
+                              : isDownloading
+                              ? `Downloading ${epDownload?.progress}%`
+                              : 'Download Episode'
+                          }
+                          className={`p-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                            isDownloaded
+                              ? 'bg-emerald-600/20 text-emerald-400 border-emerald-500/30'
+                              : isDownloading
+                              ? 'bg-amber-600/20 text-amber-300 border-amber-500/30'
+                              : 'bg-white/5 hover:bg-white/10 text-gray-300 border-white/10'
+                          }`}
+                        >
+                          {isDownloaded ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                          ) : isDownloading ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          onClick={(e) => e.stopPropagation()}
+                          className="px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-[10px] sm:text-[11px] text-gray-400 font-medium leading-tight max-w-[165px] text-center"
+                        >
+                          Download coming soon - Watch Online in 240p Data Saver
+                        </span>
+                      )}
 
                       <button
                         type="button"

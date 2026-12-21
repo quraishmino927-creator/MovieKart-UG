@@ -24,12 +24,14 @@ import {
 export const DownloadsView: React.FC = () => {
   const {
     downloads,
+    downloadsEnabled,
     deviceStorage,
     offlineMode,
     setOfflineMode,
     pauseDownload,
     resumeDownload,
     deleteDownload,
+    deleteBadDownloads,
     clearAllDownloads,
     refreshDeviceStorage,
     playOfflineDownload,
@@ -45,9 +47,20 @@ export const DownloadsView: React.FC = () => {
     void refreshDeviceStorage();
   }, [refreshDeviceStorage, downloads.length]);
 
-  const completedDownloads = downloads.filter((d) => d.status === 'completed' && d.hasLocalBlob);
-  const verifiedOfflineDownloads = completedDownloads;
-  const activeDownloads = downloads.filter((d) => d.status !== 'completed' || !d.hasLocalBlob);
+  const BAD_FILE_THRESHOLD_BYTES = 10 * 1024 * 1024; // 10 MB
+  const getDownloadSizeBytes = (d: (typeof downloads)[number]) =>
+    d.fileSizeBytes && d.fileSizeBytes > 0
+      ? d.fileSizeBytes
+      : (d.fileSizeMb || 0) * 1024 * 1024;
+  const isBadDownload = (d: (typeof downloads)[number]) =>
+    d.status === 'error' || !d.hasLocalBlob || getDownloadSizeBytes(d) < BAD_FILE_THRESHOLD_BYTES;
+
+  const badDownloadsCount = downloads.filter(isBadDownload).length;
+
+  // Keep existing saved files visible so users can spot & delete old bad (< 10 MB) files
+  const completedDownloads = downloads.filter((d) => d.status === 'completed');
+  const verifiedOfflineDownloads = completedDownloads.filter((d) => d.hasLocalBlob && !isBadDownload(d));
+  const activeDownloads = downloads.filter((d) => d.status !== 'completed');
 
   // Real phone storage readings from IndexedDB + StorageManager API
   const moviesBytes = deviceStorage?.moviesBytes ?? 0;
@@ -99,7 +112,7 @@ export const DownloadsView: React.FC = () => {
         </div>
 
         {/* Offline Mode Switch & Clear All */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={() => {
               const next = !offlineMode;
@@ -122,16 +135,41 @@ export const DownloadsView: React.FC = () => {
 
           {downloads.length > 0 && (
             <button
+              onClick={deleteBadDownloads}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/40 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+              title="Delete all files smaller than 10 MB and all old corrupt files"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>
+                Delete All Bad Downloads{badDownloadsCount > 0 ? ` (${badDownloadsCount})` : ''}
+              </span>
+            </button>
+          )}
+
+          {downloads.length > 0 && (
+            <button
               onClick={clearAllDownloads}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-red-600/20 text-gray-200 hover:text-red-300 border border-white/10 text-xs font-bold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-red-600/20 text-gray-200 hover:text-red-300 border border-white/10 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               title="Delete all offline files to free space"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-4 h-4 shrink-0" />
               <span>Delete All</span>
             </button>
           )}
         </div>
       </div>
+
+      {/* Coming Soon Banner when Admin disables downloads */}
+      {!downloadsEnabled && (
+        <div className="p-4 rounded-2xl bg-white/5 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <p className="text-xs sm:text-sm font-semibold text-gray-200">
+            Download coming soon - Watch Online in 240p Data Saver
+          </p>
+          <span className="text-[11px] text-gray-400">
+            Download is off for now while we fix it. Existing bad files (&lt; 10 MB) can be deleted below.
+          </span>
+        </div>
+      )}
 
       {/* Low Storage Warning (< 1 GB free on phone) */}
       {isLowStorage && (
@@ -329,7 +367,7 @@ export const DownloadsView: React.FC = () => {
                           >
                             <Pause className="w-3.5 h-3.5" />
                           </button>
-                        ) : (
+                        ) : downloadsEnabled ? (
                           <button
                             onClick={() => resumeDownload(item.movieId)}
                             className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
@@ -338,6 +376,10 @@ export const DownloadsView: React.FC = () => {
                             <Play className="w-3 h-3" />
                             <span>{isError ? 'Retry' : 'Resume'}</span>
                           </button>
+                        ) : (
+                          <span className="px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-[10px] font-semibold text-gray-400">
+                            Off
+                          </span>
                         )}
                         <button
                           onClick={() => deleteDownload(item.movieId)}
@@ -366,6 +408,7 @@ export const DownloadsView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {completedDownloads.map((item) => {
               const hasRealFile = Boolean(item.hasLocalBlob);
+              const isBad = isBadDownload(item);
               const realSizeLabel =
                 item.fileSizeBytes && item.fileSizeBytes > 0
                   ? formatMegabytes(item.fileSizeBytes)
@@ -376,7 +419,9 @@ export const DownloadsView: React.FC = () => {
               return (
                 <div
                   key={item.movieId}
-                  className="group flex gap-3.5 p-3.5 rounded-2xl bg-[#121217] border border-white/5 hover:border-white/20 transition-all shadow-md hover:shadow-xl"
+                  className={`group flex gap-3.5 p-3.5 rounded-2xl bg-[#121217] border transition-all shadow-md hover:shadow-xl ${
+                    isBad ? 'border-red-500/50' : 'border-white/5 hover:border-white/20'
+                  }`}
                 >
                   <div className="relative w-20 h-28 shrink-0 rounded-xl overflow-hidden bg-black/40">
                     <img
@@ -386,11 +431,19 @@ export const DownloadsView: React.FC = () => {
                     />
                     <div
                       className={`absolute top-1 left-1 text-white rounded p-0.5 ${
-                        hasRealFile ? 'bg-emerald-600' : 'bg-amber-600'
+                        isBad ? 'bg-red-600' : hasRealFile ? 'bg-emerald-600' : 'bg-amber-600'
                       }`}
-                      title={hasRealFile ? 'Saved in IndexedDB for offline play' : 'Needs re-download'}
+                      title={
+                        isBad
+                          ? 'Bad file - Delete'
+                          : hasRealFile
+                          ? 'Saved in IndexedDB for offline play'
+                          : 'Needs re-download'
+                      }
                     >
-                      {hasRealFile ? (
+                      {isBad ? (
+                        <AlertTriangle className="w-3 h-3" />
+                      ) : hasRealFile ? (
                         <CheckCircle2 className="w-3 h-3" />
                       ) : (
                         <AlertTriangle className="w-3 h-3" />
@@ -412,16 +465,21 @@ export const DownloadsView: React.FC = () => {
                       <p className="text-xs text-gray-300 mt-0.5 font-mono">
                         {realSizeLabel} · {item.quality}
                       </p>
-                      <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">
-                        {hasRealFile
-                          ? `Ready to play offline · ${item.downloadedAt || 'Saved'}`
-                          : 'Re-download to save real offline video'}
-                      </p>
+                      {isBad ? (
+                        <p className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-[10px] font-extrabold text-red-400">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Bad file - Delete</span>
+                        </p>
+                      ) : (
+                        <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">
+                          Ready to play offline · {item.downloadedAt || 'Saved'}
+                        </p>
+                      )}
                     </div>
 
                     {/* Play Offline (in-website <video>) & Delete (free space) */}
                     <div className="flex items-center gap-2 pt-2.5">
-                      {hasRealFile ? (
+                      {hasRealFile && !isBad ? (
                         <button
                           onClick={() => playOfflineDownload(item)}
                           className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-[#E50914] hover:bg-red-700 text-white text-xs font-bold rounded-xl transition-all shadow-sm shadow-red-600/30 cursor-pointer whitespace-nowrap"
@@ -429,14 +487,18 @@ export const DownloadsView: React.FC = () => {
                           <Play className="w-3.5 h-3.5 fill-white shrink-0" />
                           <span>Play Offline</span>
                         </button>
-                      ) : (
+                      ) : downloadsEnabled ? (
                         <button
                           onClick={() => resumeDownload(item.movieId)}
                           className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-all cursor-pointer"
                         >
                           <DownloadCloud className="w-3.5 h-3.5 shrink-0" />
-                          <span>Download File</span>
+                          <span>Re-Download</span>
                         </button>
+                      ) : (
+                        <div className="flex-1 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-[10px] text-gray-400 font-medium text-center leading-tight">
+                          Download coming soon - Watch Online in 240p Data Saver
+                        </div>
                       )}
 
                       <button

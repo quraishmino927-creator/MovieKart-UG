@@ -126,6 +126,8 @@ interface MovieContextType {
   continueWatchingList: ContinueWatchingItem[];
   watchHistory: WatchHistoryItem[];
   offlineMode: boolean;
+  downloadsEnabled: boolean;
+  setDownloadsEnabled: (enabled: boolean) => void;
   activeTab: ActiveTab;
   selectedGenre: Genre;
   selectedVJ: VJFilter;
@@ -172,6 +174,7 @@ interface MovieContextType {
   pauseDownload: (id: string) => void;
   resumeDownload: (id: string) => void;
   deleteDownload: (id: string) => void;
+  deleteBadDownloads: () => void;
   clearAllDownloads: () => void;
   getDownloadStatus: (id: string) => DownloadItem | undefined;
   refreshDeviceStorage: () => Promise<void>;
@@ -415,6 +418,7 @@ const STORAGE_KEYS = {
   VOUCHERS: 'moviekart_ug_vouchers',
   VOUCHER_SUBSCRIPTION: 'moviekart_ug_voucher_subscription',
   ADMIN_DEVICE: 'moviekart_ug_admin_device',
+  DOWNLOADS_ENABLED: 'moviekart_ug_downloads_enabled',
 };
 
 function parseTimestampMs(val: unknown): number {
@@ -743,6 +747,50 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return false;
     }
   });
+
+  // Admin toggle for downloads (default OFF so users do not waste data while fixing Worker)
+  const [downloadsEnabled, setDownloadsEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.DOWNLOADS_ENABLED) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const setDownloadsEnabled = (enabled: boolean) => {
+    setDownloadsEnabledState(enabled);
+    try {
+      localStorage.setItem(STORAGE_KEYS.DOWNLOADS_ENABLED, String(enabled));
+    } catch {}
+    setDoc(
+      doc(db, 'settings', 'app'),
+      { downloadsEnabled: enabled, updatedAt: Date.now() },
+      { merge: true }
+    ).catch((err) => {
+      console.warn('[MovieKart Settings] Could not sync downloadsEnabled to Firestore:', err);
+    });
+    showToast(enabled ? 'Downloads Enabled (ON)' : 'Downloads Disabled (OFF)');
+  };
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'app'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as { downloadsEnabled?: unknown };
+        if (typeof data.downloadsEnabled === 'boolean') {
+          setDownloadsEnabledState(data.downloadsEnabled);
+          try {
+            localStorage.setItem(STORAGE_KEYS.DOWNLOADS_ENABLED, String(data.downloadsEnabled));
+          } catch {}
+        }
+      },
+      () => {
+        // Ignore permission/offline errors and keep default OFF / localStorage value
+      }
+    );
+    return () => unsub();
+  }, []);
 
   const [activeVoucherSubscription, setActiveVoucherSubscription] =
     useState<ActiveVoucherSubscription | null>(() => {
@@ -2101,6 +2149,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     quality: string = '1080p FHD',
     options?: { force?: boolean }
   ) => {
+    if (!downloadsEnabled) {
+      showToast('Download is off for now, we are fixing it. Please watch online.');
+      return;
+    }
     const force = Boolean(options?.force);
     const existing = downloads.find((d) => d.movieId === item.id);
     if (!force && existing && existing.status === 'completed' && existing.hasLocalBlob) {
@@ -2288,6 +2340,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const resumeDownload = (id: string) => {
+    if (!downloadsEnabled) {
+      showToast('Download is off for now, we are fixing it. Please watch online.');
+      return;
+    }
     const existing = downloads.find((d) => d.movieId === id);
     if (!existing) return;
     startDownload(
@@ -2318,6 +2374,40 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       await refreshDeviceStorage();
     })();
     showToast('Download deleted from phone storage');
+  };
+
+  const deleteBadDownloads = () => {
+    const MIN_VALID_BYTES = 10 * 1024 * 1024; // 10 MB
+    const badIds: string[] = [];
+    for (const d of downloads) {
+      const sizeBytes =
+        d.fileSizeBytes && d.fileSizeBytes > 0
+          ? d.fileSizeBytes
+          : (d.fileSizeMb || 0) * 1024 * 1024;
+      if (d.status === 'error' || !d.hasLocalBlob || sizeBytes < MIN_VALID_BYTES) {
+        badIds.push(d.movieId);
+      }
+    }
+    if (badIds.length === 0) {
+      showToast('No bad downloads (< 10 MB) found.');
+      return;
+    }
+    const badSet = new Set(badIds);
+    for (const id of badIds) {
+      const ctrl = activeDownloadControllersRef.current.get(id);
+      if (ctrl) {
+        ctrl.abort();
+        activeDownloadControllersRef.current.delete(id);
+      }
+    }
+    setDownloads((prev) => prev.filter((d) => !badSet.has(d.movieId)));
+    void (async () => {
+      for (const id of badIds) {
+        await deleteOfflineVideoBlob(id);
+      }
+      await refreshDeviceStorage();
+    })();
+    showToast(`Deleted ${badIds.length} bad download${badIds.length === 1 ? '' : 's'} (< 10 MB / corrupt)`);
   };
 
   const clearAllDownloads = () => {
@@ -6138,6 +6228,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         continueWatchingList,
         watchHistory,
         offlineMode,
+        downloadsEnabled,
+        setDownloadsEnabled,
         activeTab,
         selectedGenre,
         selectedVJ,
@@ -6167,6 +6259,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         pauseDownload,
         resumeDownload,
         deleteDownload,
+        deleteBadDownloads,
         clearAllDownloads,
         getDownloadStatus,
         refreshDeviceStorage,

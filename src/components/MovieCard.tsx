@@ -15,6 +15,7 @@ export const MovieCard: React.FC<MovieCardProps> = ({ movie }) => {
     isInWatchlist,
     startDownload,
     getDownloadStatus,
+    downloadsEnabled,
     offlineMode
   } = useMovieContext();
 
@@ -103,38 +104,47 @@ export const MovieCard: React.FC<MovieCardProps> = ({ movie }) => {
               {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
             </button>
 
-            {/* Offline Download button */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!isDownloaded && !isDownloading) {
-                  startDownload(movie);
+            {/* Offline Download button (hidden when Admin disables downloads) */}
+            {downloadsEnabled ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!isDownloaded && !isDownloading) {
+                    startDownload(movie);
+                  }
+                }}
+                disabled={isDownloaded || isDownloading}
+                title={
+                  isDownloaded
+                    ? 'Downloaded for Offline'
+                    : isDownloading
+                    ? `Downloading: ${downloadInfo?.progress}%`
+                    : 'Download for Offline Viewing'
                 }
-              }}
-              disabled={isDownloaded || isDownloading}
-              title={
-                isDownloaded
-                  ? 'Downloaded for Offline'
-                  : isDownloading
-                  ? `Downloading: ${downloadInfo?.progress}%`
-                  : 'Download for Offline Viewing'
-              }
-              className={`p-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                isDownloaded
-                  ? 'bg-emerald-600 text-white'
-                  : isDownloading
-                  ? 'bg-amber-600/50 text-amber-200'
-                  : 'bg-white/10 hover:bg-white/20 text-gray-200'
-              }`}
-            >
-              {isDownloaded ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-              ) : isDownloading ? (
-                <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-            </button>
+                className={`p-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  isDownloaded
+                    ? 'bg-emerald-600 text-white'
+                    : isDownloading
+                    ? 'bg-amber-600/50 text-amber-200'
+                    : 'bg-white/10 hover:bg-white/20 text-gray-200'
+                }`}
+              >
+                {isDownloaded ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                ) : isDownloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+              </button>
+            ) : (
+              <span
+                title="Download coming soon - Watch Online in 240p Data Saver"
+                className="px-2 py-1 rounded-lg bg-white/10 text-gray-300 border border-white/10 text-[9px] font-semibold leading-tight text-center"
+              >
+                240p Online
+              </span>
+            )}
 
             {/* View Details modal */}
             <button
@@ -212,6 +222,12 @@ export const MovieCard: React.FC<MovieCardProps> = ({ movie }) => {
               <span className="truncate max-w-[130px]">{defaultVJ.name} ({defaultVJ.language})</span>
             </span>
             <span className="text-[10px] text-gray-400">{movie.ageRating}</span>
+          </div>
+        )}
+
+        {!downloadsEnabled && (
+          <div className="mt-2 px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-[10px] text-gray-400 text-center leading-snug">
+            Download coming soon - Watch Online in 240p Data Saver
           </div>
         )}
       </div>

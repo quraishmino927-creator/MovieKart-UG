@@ -58,6 +58,7 @@ import {
   Copy,
   Check,
   Zap,
+  Settings,
 } from 'lucide-react';
 import {
   Movie,
@@ -561,6 +562,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     logoutAdmin,
     loginPosterWithEmail,
     logoutPoster,
+    downloadsEnabled,
+    setDownloadsEnabled,
     setActiveTab,
     showToast
   } = useMovieContext();
@@ -568,7 +571,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
   const isPosterPortal = portalMode === 'poster';
   const isPoster = isPosterPortal || adminRole === 'Poster';
   const [activeAdminTab, setActiveAdminTab] = useState<
-    'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres' | 'users' | 'subscriptions' | 'vouchers' | 'analytics' | 'team'
+    'movies' | 'tvshows' | 'livetv' | 'music' | 'premieres' | 'users' | 'subscriptions' | 'vouchers' | 'analytics' | 'team' | 'settings'
   >('movies');
   const [posterContentSection, setPosterContentSection] = useState<
     'movies' | 'tvshows' | 'livetv' | 'music'
@@ -3162,6 +3165,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
               <UsersRound className="w-4 h-4" />
               <span className="tabular-nums">Team Members ({teamMembers.length + 1})</span>
             </button>
+
+            <button
+              onClick={() => setActiveAdminTab('settings')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0 ${
+                activeAdminTab === 'settings'
+                  ? 'bg-[#E50914] text-white shadow-md'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              <span>Settings</span>
+            </button>
           </div>
 
       {/* TAB 1: MOVIES MANAGEMENT */}
@@ -4537,6 +4552,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SETTINGS (Admin Only) */}
+      {activeAdminTab === 'settings' && (
+        <div className="space-y-4">
+          <div className="p-6 rounded-2xl bg-[#121217] border border-white/10 space-y-5">
+            <div className="flex items-center gap-2.5">
+              <Settings className="w-5 h-5 text-[#E50914]" />
+              <div>
+                <h2 className="text-lg font-bold text-white font-['Outfit']">App Settings</h2>
+                <p className="text-xs text-gray-400">
+                  Admin-only controls for MovieKart UG features. Changes apply immediately.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-[#181822] border border-white/10">
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-white">Enable Download</p>
+                <p className="text-xs text-gray-400">
+                  {downloadsEnabled
+                    ? 'ON — Download buttons are visible on Movies, TV Shows, Player, and Downloads.'
+                    : 'OFF — Download buttons are hidden everywhere and replaced with "Download coming soon - Watch Online in 240p Data Saver".'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setDownloadsEnabled(!downloadsEnabled)}
+                className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm border transition-all cursor-pointer shrink-0 ${
+                  downloadsEnabled
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-400/50 shadow-md shadow-emerald-600/20'
+                    : 'bg-white/10 hover:bg-white/20 text-gray-200 border-white/15'
+                }`}
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    downloadsEnabled ? 'bg-white' : 'bg-gray-400'
+                  }`}
+                />
+                <span>Enable Download: {downloadsEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -32,6 +32,7 @@ export const MovieDetailsModal: React.FC = () => {
     isInWatchlist,
     startDownload,
     getDownloadStatus,
+    downloadsEnabled,
     rateMovie,
     openMovieDetails,
     movies,
@@ -187,50 +188,56 @@ export const MovieDetailsModal: React.FC = () => {
               </button>
             )}
 
-            {/* In-Website Offline Download button */}
-            <button
-              type="button"
-              onClick={() => {
-                if (isDownloaded) {
-                  closeMovieDetails();
-                  setActiveTab('downloads');
-                } else if (!isDownloading) {
-                  startDownload(movie, downloadQuality);
+            {/* In-Website Offline Download button (hidden when Admin disables downloads) */}
+            {downloadsEnabled ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isDownloaded) {
+                    closeMovieDetails();
+                    setActiveTab('downloads');
+                  } else if (!isDownloading) {
+                    startDownload(movie, downloadQuality);
+                  }
+                }}
+                disabled={isDownloading}
+                title={
+                  isDownloaded
+                    ? 'Saved offline inside MovieKart — tap to open Downloads'
+                    : isDownloading
+                    ? `Downloading ${downloadInfo?.progress}%`
+                    : 'Download for offline viewing inside MovieKart'
                 }
-              }}
-              disabled={isDownloading}
-              title={
-                isDownloaded
-                  ? 'Saved offline inside MovieKart — tap to open Downloads'
-                  : isDownloading
-                  ? `Downloading ${downloadInfo?.progress}%`
-                  : 'Download for offline viewing inside MovieKart'
-              }
-              className={`flex items-center justify-center gap-2 px-3.5 sm:px-4 py-3 rounded-xl font-medium text-xs sm:text-sm border transition-all cursor-pointer whitespace-nowrap ${
-                isDownloaded
-                  ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border-emerald-500/30'
-                  : isDownloading
-                  ? 'bg-amber-600/20 text-amber-300 border-amber-500/30'
-                  : 'bg-white/5 hover:bg-white/10 text-white border-white/10'
-              }`}
-            >
-              {isDownloaded ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Downloaded</span>
-                </>
-              ) : isDownloading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-amber-300 shrink-0" />
-                  <span>{downloadInfo?.progress}%</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>Download</span>
-                </>
-              )}
-            </button>
+                className={`flex items-center justify-center gap-2 px-3.5 sm:px-4 py-3 rounded-xl font-medium text-xs sm:text-sm border transition-all cursor-pointer whitespace-nowrap ${
+                  isDownloaded
+                    ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 border-emerald-500/30'
+                    : isDownloading
+                    ? 'bg-amber-600/20 text-amber-300 border-amber-500/30'
+                    : 'bg-white/5 hover:bg-white/10 text-white border-white/10'
+                }`}
+              >
+                {isDownloaded ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Downloaded</span>
+                  </>
+                ) : isDownloading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-amber-300 shrink-0" />
+                    <span>{downloadInfo?.progress}%</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>Download</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <div className="flex items-center justify-center px-3.5 sm:px-4 py-3 rounded-xl bg-white/5 border border-white/10 text-gray-300 text-xs font-medium">
+                Download coming soon - Watch Online in 240p Data Saver
+              </div>
+            )}
 
             {/* Watchlist toggle */}
             <button
