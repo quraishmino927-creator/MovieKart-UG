@@ -10,6 +10,10 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import driveDownloadHandler from './netlify/functions/drive-download.mts';
 import videoProxyHandler from './netlify/functions/video-proxy.mts';
+import {
+  compareDriveFilesByName,
+  parseSeasonEpisodeFromFilename,
+} from './src/lib/episodeSorting.ts';
 
 type ResolvedMode = 'live' | 'latest_video' | 'video' | 'playlist_fallback';
 
@@ -574,10 +578,6 @@ async function startServer() {
       .replace(/&#39;|&apos;/g, "'");
   }
 
-  function naturalEpisodeCompare(a: string, b: string): number {
-    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
-  }
-
   app.get('/api/drive-folder-videos', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const folderId = extractDriveFolderId(rawUrl);
@@ -592,46 +592,96 @@ async function startServer() {
 
     try {
       const filesMap = new Map<string, { id: string; name: string; url: string }>();
-      const embeddedUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
-      const embeddedRes = await fetchWithTimeout(embeddedUrl, 12000);
-      if (embeddedRes.ok) {
-        const html = await embeddedRes.text();
 
-        // Parse embeddedfolderview list entries
-        const entryRegex = /<div class="flip-entry"[^>]*id="entry-([A-Za-z0-9_-]{10,120})"[\s\S]*?<div class="flip-entry-title">([\s\S]*?)<\/div>/g;
-        let m: RegExpExecArray | null;
-        while ((m = entryRegex.exec(html)) !== null) {
-          const id = m[1];
-          const rawName = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, '').trim());
-          // Skip subfolders (no video extension & marked with folder icon when identifiable)
-          if (id && id !== folderId) {
-            filesMap.set(id, {
-              id,
-              name: rawName || `Episode`,
-              url: `https://drive.google.com/file/d/${id}/preview`,
+      // Primary method: Google Drive API v3 (supports 1000+ files via nextPageToken).
+      // NEVER sort by createdTime / modifiedTime — we always sort locally by Season ASC -> Episode ASC -> natural filename.
+      const driveApiKey = (process.env.GOOGLE_DRIVE_API_KEY || '').trim();
+      if (driveApiKey) {
+        try {
+          let pageToken = '';
+          let pageCount = 0;
+          const MAX_PAGES = 20;
+          while (pageCount < MAX_PAGES) {
+            pageCount += 1;
+            const query = `'${folderId.replace(/'/g, "\\'")}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`;
+            const params = new URLSearchParams({
+              q: query,
+              fields: 'nextPageToken,files(id,name,mimeType)',
+              pageSize: '1000',
+              supportsAllDrives: 'true',
+              includeItemsFromAllDrives: 'true',
+              key: driveApiKey,
             });
+            if (pageToken) {
+              params.set('pageToken', pageToken);
+            }
+            const apiUrl = `https://www.googleapis.com/drive/v3/files?${params.toString()}`;
+            const apiRes = await fetchWithTimeout(apiUrl, 12000);
+            if (!apiRes.ok) {
+              break;
+            }
+            const apiData = (await apiRes.json()) as {
+              nextPageToken?: string;
+              files?: Array<{ id?: string; name?: string; mimeType?: string }>;
+            };
+            const list = Array.isArray(apiData.files) ? apiData.files : [];
+            for (const f of list) {
+              if (!f.id || f.id === folderId) continue;
+              if (f.mimeType === 'application/vnd.google-apps.folder') continue;
+              filesMap.set(f.id, {
+                id: f.id,
+                name: (f.name || 'Episode').trim(),
+                url: `https://drive.google.com/file/d/${f.id}/preview`,
+              });
+            }
+            if (!apiData.nextPageToken) break;
+            pageToken = apiData.nextPageToken;
           }
+        } catch {
+          // Fall through cleanly to public HTML scraping fallback
         }
+      }
 
-        // Fallback regex if Drive HTML structure varies slightly
-        if (filesMap.size === 0) {
-          const linkRegex = /href="https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,120})\/[^"]*"[^>]*>([\s\S]*?)<\/a>/g;
-          let lm: RegExpExecArray | null;
-          while ((lm = linkRegex.exec(html)) !== null) {
-            const id = lm[1];
-            const cleanName = decodeHtmlEntities(lm[2].replace(/<[^>]+>/g, '').trim());
-            if (id && id !== folderId && !filesMap.has(id)) {
+      // Fallback 1: embeddedfolderview list entries (works when API key is unset/restricted)
+      if (filesMap.size === 0) {
+        const embeddedUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
+        const embeddedRes = await fetchWithTimeout(embeddedUrl, 12000);
+        if (embeddedRes.ok) {
+          const html = await embeddedRes.text();
+
+          const entryRegex = /<div class="flip-entry"[^>]*id="entry-([A-Za-z0-9_-]{10,120})"[\s\S]*?<div class="flip-entry-title">([\s\S]*?)<\/div>/g;
+          let m: RegExpExecArray | null;
+          while ((m = entryRegex.exec(html)) !== null) {
+            const id = m[1];
+            const rawName = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, '').trim());
+            if (id && id !== folderId) {
               filesMap.set(id, {
                 id,
-                name: cleanName || 'Episode',
+                name: rawName || 'Episode',
                 url: `https://drive.google.com/file/d/${id}/preview`,
               });
+            }
+          }
+
+          if (filesMap.size === 0) {
+            const linkRegex = /href="https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,120})\/[^"]*"[^>]*>([\s\S]*?)<\/a>/g;
+            let lm: RegExpExecArray | null;
+            while ((lm = linkRegex.exec(html)) !== null) {
+              const id = lm[1];
+              const cleanName = decodeHtmlEntities(lm[2].replace(/<[^>]+>/g, '').trim());
+              if (id && id !== folderId && !filesMap.has(id)) {
+                filesMap.set(id, {
+                  id,
+                  name: cleanName || 'Episode',
+                  url: `https://drive.google.com/file/d/${id}/preview`,
+                });
+              }
             }
           }
         }
       }
 
-      // Secondary fallback: main folder page HTML
+      // Fallback 2: main folder page HTML
       if (filesMap.size === 0) {
         const pageUrl = `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
         const pageRes = await fetchWithTimeout(pageUrl, 12000);
@@ -652,9 +702,17 @@ async function startServer() {
         }
       }
 
-      const files = Array.from(filesMap.values()).sort((a, b) =>
-        naturalEpisodeCompare(a.name, b.name)
-      );
+      // GLOBAL SORT: Season ASC -> Episode ASC -> Natural filename sort ASC (never Drive timestamps)
+      const files = Array.from(filesMap.values())
+        .sort(compareDriveFilesByName)
+        .map((file) => {
+          const parsed = parseSeasonEpisodeFromFilename(file.name);
+          return {
+            ...file,
+            seasonNumber: parsed.seasonNumber,
+            episodeNumber: parsed.episodeNumber,
+          };
+        });
 
       if (files.length === 0) {
         res.status(404).json({

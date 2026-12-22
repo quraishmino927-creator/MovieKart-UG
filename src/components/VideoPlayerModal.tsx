@@ -24,6 +24,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { Episode, Movie, MusicVideo, TVShow, VJTrack } from '../types';
+import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
   buildNetlifyDriveDownloadUrl,
@@ -400,38 +401,45 @@ export const VideoPlayerModal: React.FC = () => {
   const nextEpisodeInfo: { show: TVShow; seasonNumber: number; episode: Episode } | null =
     React.useMemo(() => {
       if (!item || !currentShow || !item.episodeNumber) return null;
-      const seasons = [...(currentShow.seasons || [])].sort(
-        (a, b) => a.seasonNumber - b.seasonNumber
-      );
+      const seasons = sortSeasonsAndEpisodes(currentShow.seasons || []);
       const currentSeasonNum = item.seasonNumber || 1;
       const currentSeason = seasons.find((s) => s.seasonNumber === currentSeasonNum);
       if (currentSeason) {
-        const sortedEps = [...(currentSeason.episodes || [])].sort(
-          (a, b) => a.episodeNumber - b.episodeNumber
+        const sortedEps = currentSeason.episodes || [];
+        const currentIdx = sortedEps.findIndex(
+          (ep) =>
+            (item.id && ep.id === item.id) ||
+            (ep.manualEpisodeNumber ?? ep.episodeNumber) === item.episodeNumber
         );
-        const nextInSame = sortedEps.find((ep) => ep.episodeNumber > item.episodeNumber!);
-        if (nextInSame) {
+        if (currentIdx >= 0 && currentIdx + 1 < sortedEps.length) {
           return {
             show: currentShow,
             seasonNumber: currentSeason.seasonNumber,
-            episode: nextInSame
+            episode: sortedEps[currentIdx + 1]
           };
+        }
+        if (currentIdx < 0) {
+          const nextInSame = sortedEps.find(
+            (ep) => (ep.manualEpisodeNumber ?? ep.episodeNumber) > item.episodeNumber!
+          );
+          if (nextInSame) {
+            return {
+              show: currentShow,
+              seasonNumber: currentSeason.seasonNumber,
+              episode: nextInSame
+            };
+          }
         }
       }
       const nextSeason = seasons.find(
         (s) => s.seasonNumber > currentSeasonNum && (s.episodes || []).length > 0
       );
-      if (nextSeason) {
-        const sortedNextEps = [...nextSeason.episodes].sort(
-          (a, b) => a.episodeNumber - b.episodeNumber
-        );
-        if (sortedNextEps[0]) {
-          return {
-            show: currentShow,
-            seasonNumber: nextSeason.seasonNumber,
-            episode: sortedNextEps[0]
-          };
-        }
+      if (nextSeason && nextSeason.episodes[0]) {
+        return {
+          show: currentShow,
+          seasonNumber: nextSeason.seasonNumber,
+          episode: nextSeason.episodes[0]
+        };
       }
       return null;
     }, [item?.id, item?.episodeNumber, item?.seasonNumber, currentShow]);

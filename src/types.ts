@@ -315,6 +315,8 @@ export interface Movie {
 export interface Episode {
   id: string;
   episodeNumber: number;
+  manualEpisodeNumber?: number;
+  sourceFilename?: string;
   title: string;
   duration: string;
   thumbnailUrl: string;

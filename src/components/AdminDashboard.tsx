@@ -80,6 +80,7 @@ import {
   VOUCHER_PLANS
 } from '../types';
 import { BulkAddEpisodesPanel, ParsedBulkEpisode } from './BulkAddEpisodesPanel';
+import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
 
 function formatRealError(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -1915,6 +1916,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
     handleOpenEditTVShow(activeBulkTargetShow, seasonNum, ep);
   };
 
+  const handleBulkUpdateEpisodeNumber = async (
+    seasonNum: number,
+    ep: Episode,
+    newEpNum: number
+  ) => {
+    if (!activeBulkTargetShow) return;
+    const cleanNum = Math.max(1, Math.floor(newEpNum));
+    const nextSeasons = sortSeasonsAndEpisodes(
+      activeBulkTargetShow.seasons.map((s) =>
+        s.seasonNumber === seasonNum
+          ? {
+              ...s,
+              episodes: s.episodes.map((item) => {
+                const isMatch = ep.id
+                  ? item.id === ep.id
+                  : item.episodeNumber === ep.episodeNumber;
+                if (!isMatch) return item;
+                return {
+                  ...item,
+                  episodeNumber: cleanNum,
+                  manualEpisodeNumber: cleanNum,
+                };
+              }),
+            }
+          : s
+      )
+    );
+    await updateTVShow({ ...activeBulkTargetShow, seasons: nextSeasons });
+  };
+
   const handleBulkDeleteSingleEpisode = async (seasonNum: number, ep: Episode) => {
     if (!activeBulkTargetShow) return;
     if (!window.confirm(`Delete Season ${seasonNum} Episode ${ep.episodeNumber} ("${ep.title}")?`)) {
@@ -1926,13 +1957,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           ? {
               ...s,
               episodes: s.episodes.filter(
-                (item) => item.id !== ep.id && item.episodeNumber !== ep.episodeNumber
+                (item) => (ep.id ? item.id !== ep.id : item.episodeNumber !== ep.episodeNumber)
               ),
             }
           : s
       )
       .filter((s) => s.episodes.length > 0);
-    await updateTVShow({ ...activeBulkTargetShow, seasons: nextSeasons });
+    await updateTVShow({ ...activeBulkTargetShow, seasons: sortSeasonsAndEpisodes(nextSeasons) });
   };
 
   const renderTVModeToggle = () => (
@@ -2118,6 +2149,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         onSaveBulk={handleBulkSaveEpisodes}
         onEditSingleEpisode={handleBulkEditSingleEpisode}
         onDeleteSingleEpisode={handleBulkDeleteSingleEpisode}
+        onUpdateEpisodeNumber={handleBulkUpdateEpisodeNumber}
       />
 
       <div className="flex justify-end pt-2 border-t border-white/10">
@@ -2181,12 +2213,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
         const newSeasonNum = Number(tvShowForm.seasonNumber);
         const newEpNum = Number(tvShowForm.episodeNumber);
 
+        const originalEp = editingTVShow.seasons
+          .find((s) => s.seasonNumber === origSeasonNum)
+          ?.episodes.find((ep) => ep.episodeNumber === origEpNum);
+        const cleanNewEpNum = Math.max(1, Math.floor(newEpNum));
+
         const updatedEpisode: Episode = {
-          id:
-            editingTVShow.seasons
-              .find((s) => s.seasonNumber === origSeasonNum)
-              ?.episodes.find((ep) => ep.episodeNumber === origEpNum)?.id || `ep_${Date.now()}`,
-          episodeNumber: newEpNum,
+          id: originalEp?.id || `ep_${Date.now()}`,
+          episodeNumber: cleanNewEpNum,
+          manualEpisodeNumber: cleanNewEpNum,
+          ...(originalEp?.sourceFilename ? { sourceFilename: originalEp.sourceFilename } : {}),
           title: tvShowForm.episodeTitle.trim(),
           duration: tvShowForm.duration.trim() || '42m',
           synopsis: tvShowForm.synopsis.trim(),
@@ -2205,10 +2241,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
           downloadLink1080p: tvShowForm.downloadLink1080p.trim(),
           backupVideoUrl: tvShowForm.backupVideoUrl.trim(),
           thumbnailUrl: tvShowForm.poster.trim(),
-          fileSizeMb:
-            editingTVShow.seasons
-              .find((s) => s.seasonNumber === origSeasonNum)
-              ?.episodes.find((ep) => ep.episodeNumber === origEpNum)?.fileSizeMb || 350
+          fileSizeMb: originalEp?.fileSizeMb || 350
         };
 
         const cleanedSeasons = editingTVShow.seasons
@@ -2216,21 +2249,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             if (sea.seasonNumber !== origSeasonNum) return sea;
             return {
               ...sea,
-              episodes: sea.episodes.filter((ep) => ep.episodeNumber !== origEpNum)
+              episodes: sea.episodes.filter((ep) =>
+                originalEp?.id ? ep.id !== originalEp.id : ep.episodeNumber !== origEpNum
+              )
             };
           })
           .filter((sea) => sea.episodes.length > 0 || sea.seasonNumber === newSeasonNum);
 
         const targetSeasonIdx = cleanedSeasons.findIndex((s) => s.seasonNumber === newSeasonNum);
         if (targetSeasonIdx >= 0) {
-          const existingEps = cleanedSeasons[targetSeasonIdx].episodes.filter(
-            (ep) => ep.episodeNumber !== newEpNum
+          const existingEps = cleanedSeasons[targetSeasonIdx].episodes.filter((ep) =>
+            originalEp?.id ? ep.id !== originalEp.id : ep.episodeNumber !== cleanNewEpNum
           );
           cleanedSeasons[targetSeasonIdx] = {
             ...cleanedSeasons[targetSeasonIdx],
-            episodes: [...existingEps, updatedEpisode].sort(
-              (a, b) => a.episodeNumber - b.episodeNumber
-            )
+            episodes: [...existingEps, updatedEpisode]
           };
         } else {
           cleanedSeasons.push({
@@ -2238,8 +2271,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             title: `Season ${newSeasonNum}`,
             episodes: [updatedEpisode]
           });
-          cleanedSeasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
         }
+        const sortedCleanedSeasons = sortSeasonsAndEpisodes(cleanedSeasons);
 
         await updateTVShow({
           ...editingTVShow,
@@ -2257,7 +2290,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             tvShowForm.language === 'English Original'
               ? 'Original English'
               : tvShowForm.vjName || 'VJ Junior',
-          seasons: cleanedSeasons
+          seasons: sortedCleanedSeasons
         });
       } else {
         const episodesToSave = [
@@ -2286,6 +2319,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
             year: Number(tvShowForm.year) || new Date().getFullYear(),
             seasonNumber: epEntry.seasonNumber,
             episodeNumber: epEntry.episodeNumber,
+            manualEpisodeNumber: Math.max(1, Math.floor(Number(epEntry.episodeNumber) || 1)),
             episodeTitle: epEntry.episodeTitle,
             videoUrl: epEntry.videoUrl,
             link480p: epEntry.link480p,
@@ -5048,7 +5082,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   </div>
                   <div>
                     <label className="block text-gray-300 font-semibold mb-1">
-                      Episode # <span className="text-red-500">*</span>
+                      Episode Number <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="number"
@@ -5064,6 +5098,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           : 'border-white/10 focus:border-[#E50914]'
                       }`}
                     />
+                    <p className="text-[10px] text-gray-400 mt-1">
+                      Overrides filename &amp; Drive order
+                    </p>
                   </div>
                   <div>
                     <label className="block text-gray-300 font-semibold mb-1">
@@ -5882,13 +5919,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       }}
                       className="flex-1 bg-black/50 text-white p-2 rounded-lg border border-white/10 focus:outline-none"
                     >
-                      {editingTVShow.seasons.flatMap((sea) =>
+                      {sortSeasonsAndEpisodes(editingTVShow.seasons).flatMap((sea) =>
                         sea.episodes.map((ep) => (
                           <option
-                            key={`${sea.seasonNumber}:${ep.episodeNumber}`}
+                            key={`${sea.seasonNumber}:${ep.id || ep.episodeNumber}`}
                             value={`${sea.seasonNumber}:${ep.episodeNumber}`}
                           >
-                            S{sea.seasonNumber} · Ep {ep.episodeNumber} — {ep.title}
+                            S{sea.seasonNumber} · Ep {ep.manualEpisodeNumber ?? ep.episodeNumber} — {ep.title}
                           </option>
                         ))
                       )}
@@ -6107,6 +6144,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                         : 'border-white/10 focus:border-[#E50914]'
                     }`}
                   />
+                  <p className="text-[10px] text-amber-300/90 mt-1">
+                    Manual override — replaces filename &amp; Drive order
+                  </p>
                 </div>
               </div>
 

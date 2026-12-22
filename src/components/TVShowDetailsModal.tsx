@@ -17,6 +17,7 @@ import {
   Search
 } from 'lucide-react';
 import { Episode } from '../types';
+import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
 
 function formatViewCount(views?: number): string {
   const n = Math.max(0, Math.floor(views || 0));
@@ -67,15 +68,7 @@ export const TVShowDetailsModal: React.FC = () => {
 
   const show = selectedShowForDetails;
   const inWatchlist = isInWatchlist(show.id);
-  const seasons = [...(show.seasons || [])]
-    .map((s) => ({
-      ...s,
-      seasonNumber: Number(s.seasonNumber) || 1,
-      episodes: [...(s.episodes || [])].sort(
-        (a, b) => (Number(a.episodeNumber) || 0) - (Number(b.episodeNumber) || 0)
-      ),
-    }))
-    .sort((a, b) => a.seasonNumber - b.seasonNumber);
+  const seasons = sortSeasonsAndEpisodes(show.seasons || []);
   const hasTrailer = Boolean(show.trailerUrl && show.trailerUrl.trim());
   const viewsCount = Math.max(0, Math.floor(show.viewsCount || 0));
   const ratingsCount = show.ratingsCount || 0;

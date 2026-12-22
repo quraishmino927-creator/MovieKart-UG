@@ -15,6 +15,11 @@ import {
 } from 'firebase/firestore';
 import { DEFAULT_LIVE_CHANNELS } from '../lib/liveChannels';
 import {
+  getEffectiveEpisodeNumber,
+  sortEpisodesList,
+  sortSeasonsAndEpisodes,
+} from '../lib/episodeSorting';
+import {
   RealDeviceStorageInfo,
   getRealDeviceStorageInfo,
   getAllOfflineVideoMeta,
@@ -353,6 +358,8 @@ interface MovieContextType {
     backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
+    manualEpisodeNumber?: number;
+    sourceFilename?: string;
     language?: MovieLanguage;
     englishGenre?: EnglishGenre;
     vjName?: string;
@@ -370,6 +377,8 @@ interface MovieContextType {
     seasonNumber: number;
     episodes: Array<{
       episodeNumber: number;
+      manualEpisodeNumber?: number;
+      sourceFilename?: string;
       title: string;
       duration?: string;
       videoUrl: string;
@@ -1291,71 +1300,86 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   '',
             vjTracks: Array.isArray(data.vjTracks) ? (data.vjTracks as VJTrack[]) : [],
             seasons: Array.isArray(data.seasons)
-              ? (data.seasons as TVShow['seasons']).map((sn) => {
-                  const normalizedSeasonNum = Number(sn.seasonNumber) || 1;
-                  return {
-                  ...sn,
-                  seasonNumber: normalizedSeasonNum,
-                  episodes: Array.isArray(sn.episodes)
-                    ? sn.episodes.map((ep, idx) => {
-                        const rawEp = ep as unknown as Record<string, unknown>;
-                        const normalizedEpNum = Number(ep.episodeNumber) || idx + 1;
-                        const rawEpQual =
-                          rawEp.qualities && typeof rawEp.qualities === 'object' && !Array.isArray(rawEp.qualities)
-                            ? (rawEp.qualities as Record<string, unknown>)
-                            : {};
-                        const ep480 =
-                          (typeof rawEpQual['480p'] === 'string' && rawEpQual['480p'].trim()) ||
-                          (typeof rawEp['480pLink'] === 'string' && rawEp['480pLink'].trim()) ||
-                          (typeof rawEp.link480p === 'string' && rawEp.link480p.trim()) ||
-                          undefined;
-                        const ep720 =
-                          (typeof rawEpQual['720p'] === 'string' && rawEpQual['720p'].trim()) ||
-                          (typeof rawEp['720pLink'] === 'string' && rawEp['720pLink'].trim()) ||
-                          (typeof rawEp.link720p === 'string' && rawEp.link720p.trim()) ||
-                          undefined;
-                        const ep1080 =
-                          (typeof rawEpQual['1080p'] === 'string' && rawEpQual['1080p'].trim()) ||
-                          (typeof rawEp['1080pLink'] === 'string' && rawEp['1080pLink'].trim()) ||
-                          (typeof rawEp.link1080p === 'string' && rawEp.link1080p.trim()) ||
-                          undefined;
-                        const epDlMkv =
-                          (typeof rawEp.downloadMkvUrl === 'string' && rawEp.downloadMkvUrl.trim()) ||
-                          (typeof rawEp.downloadLink720p === 'string' && rawEp.downloadLink720p.trim()) ||
-                          (typeof rawEp.downloadLink480p === 'string' && rawEp.downloadLink480p.trim()) ||
-                          (typeof rawEp.downloadLink1080p === 'string' && rawEp.downloadLink1080p.trim()) ||
-                          undefined;
-                        const epVideoUrl =
-                          (typeof rawEp.videoUrl === 'string' && rawEp.videoUrl.trim()) ||
-                          ep720 ||
-                          ep480 ||
-                          ep1080 ||
-                          '';
-                        const hasExplicitQuals = Boolean(ep480 || ep720 || ep1080 || epDlMkv);
-                        const resolved480 = hasExplicitQuals ? ep480 : epVideoUrl || undefined;
-                        const resolved720 = hasExplicitQuals ? ep720 : epVideoUrl || undefined;
-                        const resolved1080 = hasExplicitQuals ? ep1080 : epVideoUrl || undefined;
-                        const resolvedDl = hasExplicitQuals ? epDlMkv : epVideoUrl || undefined;
-                        return {
-                          ...ep,
-                          id: ep.id || `ep_${docSnap.id}_s${normalizedSeasonNum}_${normalizedEpNum}`,
-                          episodeNumber: normalizedEpNum,
-                          thumbnailUrl: ep.thumbnailUrl || showPoster,
-                          videoUrl: epVideoUrl,
-                          qualities: {
-                            '480p': resolved480 || '',
-                            '720p': resolved720 || '',
-                            '1080p': resolved1080 || '',
-                          },
-                          link480p: resolved480,
-                          link720p: resolved720,
-                          link1080p: resolved1080,
-                          downloadMkvUrl: resolvedDl,
-                        };
-                      }).sort((a, b) => a.episodeNumber - b.episodeNumber)
-                    : [],
-                  };
-                }).sort((a, b) => a.seasonNumber - b.seasonNumber)
+              ? sortSeasonsAndEpisodes(
+                  (data.seasons as TVShow['seasons']).map((sn) => {
+                    const normalizedSeasonNum = Number(sn.seasonNumber) || 1;
+                    return {
+                      ...sn,
+                      seasonNumber: normalizedSeasonNum,
+                      episodes: Array.isArray(sn.episodes)
+                        ? sn.episodes.map((ep, idx) => {
+                            const rawEp = ep as unknown as Record<string, unknown>;
+                            const manualEpNum =
+                              typeof rawEp.manualEpisodeNumber === 'number' &&
+                              Number.isFinite(rawEp.manualEpisodeNumber) &&
+                              rawEp.manualEpisodeNumber > 0
+                                ? Math.floor(rawEp.manualEpisodeNumber)
+                                : undefined;
+                            const sourceFilename =
+                              typeof rawEp.sourceFilename === 'string' && rawEp.sourceFilename.trim()
+                                ? rawEp.sourceFilename.trim()
+                                : undefined;
+                            const normalizedEpNum =
+                              manualEpNum ?? (Number(ep.episodeNumber) || idx + 1);
+                            const rawEpQual =
+                              rawEp.qualities && typeof rawEp.qualities === 'object' && !Array.isArray(rawEp.qualities)
+                                ? (rawEp.qualities as Record<string, unknown>)
+                                : {};
+                            const ep480 =
+                              (typeof rawEpQual['480p'] === 'string' && rawEpQual['480p'].trim()) ||
+                              (typeof rawEp['480pLink'] === 'string' && rawEp['480pLink'].trim()) ||
+                              (typeof rawEp.link480p === 'string' && rawEp.link480p.trim()) ||
+                              undefined;
+                            const ep720 =
+                              (typeof rawEpQual['720p'] === 'string' && rawEpQual['720p'].trim()) ||
+                              (typeof rawEp['720pLink'] === 'string' && rawEp['720pLink'].trim()) ||
+                              (typeof rawEp.link720p === 'string' && rawEp.link720p.trim()) ||
+                              undefined;
+                            const ep1080 =
+                              (typeof rawEpQual['1080p'] === 'string' && rawEpQual['1080p'].trim()) ||
+                              (typeof rawEp['1080pLink'] === 'string' && rawEp['1080pLink'].trim()) ||
+                              (typeof rawEp.link1080p === 'string' && rawEp.link1080p.trim()) ||
+                              undefined;
+                            const epDlMkv =
+                              (typeof rawEp.downloadMkvUrl === 'string' && rawEp.downloadMkvUrl.trim()) ||
+                              (typeof rawEp.downloadLink720p === 'string' && rawEp.downloadLink720p.trim()) ||
+                              (typeof rawEp.downloadLink480p === 'string' && rawEp.downloadLink480p.trim()) ||
+                              (typeof rawEp.downloadLink1080p === 'string' && rawEp.downloadLink1080p.trim()) ||
+                              undefined;
+                            const epVideoUrl =
+                              (typeof rawEp.videoUrl === 'string' && rawEp.videoUrl.trim()) ||
+                              ep720 ||
+                              ep480 ||
+                              ep1080 ||
+                              '';
+                            const hasExplicitQuals = Boolean(ep480 || ep720 || ep1080 || epDlMkv);
+                            const resolved480 = hasExplicitQuals ? ep480 : epVideoUrl || undefined;
+                            const resolved720 = hasExplicitQuals ? ep720 : epVideoUrl || undefined;
+                            const resolved1080 = hasExplicitQuals ? ep1080 : epVideoUrl || undefined;
+                            const resolvedDl = hasExplicitQuals ? epDlMkv : epVideoUrl || undefined;
+                            return {
+                              ...ep,
+                              id: ep.id || `ep_${docSnap.id}_s${normalizedSeasonNum}_${normalizedEpNum}`,
+                              episodeNumber: normalizedEpNum,
+                              ...(manualEpNum !== undefined ? { manualEpisodeNumber: manualEpNum } : {}),
+                              ...(sourceFilename ? { sourceFilename } : {}),
+                              thumbnailUrl: ep.thumbnailUrl || showPoster,
+                              videoUrl: epVideoUrl,
+                              qualities: {
+                                '480p': resolved480 || '',
+                                '720p': resolved720 || '',
+                                '1080p': resolved1080 || '',
+                              },
+                              link480p: resolved480,
+                              link720p: resolved720,
+                              link1080p: resolved1080,
+                              downloadMkvUrl: resolvedDl,
+                            };
+                          })
+                        : [],
+                    };
+                  })
+                )
               : [],
             trailerUrl: trailerUrl || undefined,
             hasEpisodeChunks: Boolean(data.hasEpisodeChunks),
@@ -1441,19 +1465,15 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                     title: `Season ${sNum}`,
                     episodes: [],
                   };
-                  const epByNum = new Map<number, Episode>();
-                  for (const e of target.episodes) epByNum.set(e.episodeNumber, e);
-                  for (const e of extraEps) epByNum.set(e.episodeNumber, e);
-                  target.episodes = Array.from(epByNum.values()).sort(
-                    (a, b) => a.episodeNumber - b.episodeNumber
-                  );
+                  const epByKey = new Map<string, Episode>();
+                  for (const e of target.episodes) epByKey.set(e.id || `num_${e.episodeNumber}`, e);
+                  for (const e of extraEps) epByKey.set(e.id || `num_${e.episodeNumber}`, e);
+                  target.episodes = sortEpisodesList(Array.from(epByKey.values()), sNum);
                   mergedSeasonsMap.set(sNum, target);
                 }
                 return {
                   showId: show.id,
-                  seasons: Array.from(mergedSeasonsMap.values()).sort(
-                    (a, b) => a.seasonNumber - b.seasonNumber
-                  ),
+                  seasons: sortSeasonsAndEpisodes(Array.from(mergedSeasonsMap.values())),
                 };
               } catch {
                 return null;
@@ -4048,10 +4068,20 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const sanitizeSeasonsForFirestore = (seasons: TVShow['seasons'], fallbackPoster: string) =>
-    seasons.map((sn) => ({
+    sortSeasonsAndEpisodes(seasons || []).map((sn) => ({
       seasonNumber: Number(sn.seasonNumber) || 1,
       title: sn.title || `Season ${Number(sn.seasonNumber) || 1}`,
       episodes: (sn.episodes || []).map((ep) => {
+        const manualEpNum =
+          typeof ep.manualEpisodeNumber === 'number' &&
+          Number.isFinite(ep.manualEpisodeNumber) &&
+          ep.manualEpisodeNumber > 0
+            ? Math.floor(ep.manualEpisodeNumber)
+            : undefined;
+        const sourceFilename =
+          typeof ep.sourceFilename === 'string' && ep.sourceFilename.trim()
+            ? ep.sourceFilename.trim()
+            : undefined;
         const q480 = (ep.link480p || ep.qualities?.['480p'] || '').trim();
         const q720 = (ep.link720p || ep.qualities?.['720p'] || '').trim();
         const q1080 = (ep.link1080p || ep.qualities?.['1080p'] || '').trim();
@@ -4063,8 +4093,10 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           ''
         ).trim();
         return {
-          id: ep.id || `ep_${Date.now()}_${ep.episodeNumber}`,
-          episodeNumber: Number(ep.episodeNumber) || 1,
+          id: ep.id || `ep_${Date.now()}_${manualEpNum ?? ep.episodeNumber}`,
+          episodeNumber: manualEpNum ?? (Number(ep.episodeNumber) || 1),
+          ...(manualEpNum !== undefined ? { manualEpisodeNumber: manualEpNum } : {}),
+          ...(sourceFilename ? { sourceFilename } : {}),
           title: (ep.title || '').trim(),
           duration: (ep.duration || '42m').trim(),
           thumbnailUrl: (ep.thumbnailUrl || fallbackPoster || '').trim(),
@@ -4109,6 +4141,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     backupVideoUrl?: string;
     duration?: string;
     synopsis?: string;
+    manualEpisodeNumber?: number;
+    sourceFilename?: string;
     language?: MovieLanguage;
     englishGenre?: EnglishGenre;
     vjName?: string;
@@ -4150,9 +4184,19 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       throw new Error(msg);
     }
 
+    const resolvedManualEpNum =
+      typeof params.manualEpisodeNumber === 'number' &&
+      Number.isFinite(params.manualEpisodeNumber) &&
+      params.manualEpisodeNumber > 0
+        ? Math.floor(params.manualEpisodeNumber)
+        : undefined;
     const newEp: Episode = {
-      id: `ep_${Date.now()}_${params.episodeNumber}`,
-      episodeNumber: Number(params.episodeNumber),
+      id: `ep_${Date.now()}_${resolvedManualEpNum ?? params.episodeNumber}`,
+      episodeNumber: resolvedManualEpNum ?? Number(params.episodeNumber),
+      ...(resolvedManualEpNum !== undefined ? { manualEpisodeNumber: resolvedManualEpNum } : {}),
+      ...(params.sourceFilename && params.sourceFilename.trim()
+        ? { sourceFilename: params.sourceFilename.trim() }
+        : {}),
       title: params.episodeTitle.trim(),
       duration: params.duration || '42m',
       thumbnailUrl: cleanPoster,
@@ -4194,8 +4238,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             season.episodes[epIndex] = newEp;
           } else {
             season.episodes.push(newEp);
-            season.episodes.sort((a, b) => a.episodeNumber - b.episodeNumber);
           }
+          season.episodes = sortEpisodesList(season.episodes, seasonNum);
         } else {
           updatedSeasons.push({
             seasonNumber: seasonNum,
@@ -4356,6 +4400,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     seasonNumber: number;
     episodes: Array<{
       episodeNumber: number;
+      manualEpisodeNumber?: number;
+      sourceFilename?: string;
       title: string;
       duration?: string;
       videoUrl: string;
@@ -4400,18 +4446,43 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const authorEmail = staffEmail || adminAuth.currentUser?.email?.toLowerCase() || '';
     const stamp = Date.now();
 
-    const compactNewEps = validEpisodes.map((ep, idx) => ({
-      id: `ep_${stamp}_${seasonNum}_${ep.episodeNumber || idx + 1}_${idx}`,
-      episodeNumber: Number(ep.episodeNumber) || idx + 1,
-      title: (ep.title || `Episode ${Number(ep.episodeNumber) || idx + 1}`).trim(),
-      duration: (ep.duration || '45min').trim(),
-      videoUrl: ep.videoUrl.trim(),
-    }));
+    const compactNewEps = validEpisodes.map((ep, idx) => {
+      const manualEpNum =
+        typeof ep.manualEpisodeNumber === 'number' &&
+        Number.isFinite(ep.manualEpisodeNumber) &&
+        ep.manualEpisodeNumber > 0
+          ? Math.floor(ep.manualEpisodeNumber)
+          : undefined;
+      const sourceFilename =
+        typeof ep.sourceFilename === 'string' && ep.sourceFilename.trim()
+          ? ep.sourceFilename.trim()
+          : undefined;
+      const epNum = manualEpNum ?? (Number(ep.episodeNumber) || idx + 1);
+      return {
+        id: `ep_${stamp}_${seasonNum}_${epNum}_${idx}`,
+        episodeNumber: epNum,
+        ...(manualEpNum !== undefined ? { manualEpisodeNumber: manualEpNum } : {}),
+        ...(sourceFilename ? { sourceFilename } : {}),
+        title: (ep.title || `Episode ${epNum}`).trim(),
+        duration: (ep.duration || '45min').trim(),
+        videoUrl: ep.videoUrl.trim(),
+      };
+    });
 
     const compactExistingSeasons = (existingShow?.seasons || []).map((s) => ({
       seasonNumber: Number(s.seasonNumber) || 1,
       title: s.title || `Season ${Number(s.seasonNumber) || 1}`,
       episodes: (s.episodes || []).map((e) => {
+        const manualEpNum =
+          typeof e.manualEpisodeNumber === 'number' &&
+          Number.isFinite(e.manualEpisodeNumber) &&
+          e.manualEpisodeNumber > 0
+            ? Math.floor(e.manualEpisodeNumber)
+            : undefined;
+        const sourceFilename =
+          typeof e.sourceFilename === 'string' && e.sourceFilename.trim()
+            ? e.sourceFilename.trim()
+            : undefined;
         const vUrl = (e.videoUrl || '').trim();
         const isRedundantBulkClone =
           Boolean(vUrl) &&
@@ -4426,7 +4497,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (hasExtraQuals) {
           return {
             id: e.id,
-            episodeNumber: Number(e.episodeNumber) || 1,
+            episodeNumber: manualEpNum ?? (Number(e.episodeNumber) || 1),
+            ...(manualEpNum !== undefined ? { manualEpisodeNumber: manualEpNum } : {}),
+            ...(sourceFilename ? { sourceFilename } : {}),
             title: (e.title || '').trim(),
             duration: (e.duration || '45min').trim(),
             thumbnailUrl: e.thumbnailUrl || '',
@@ -4446,7 +4519,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         }
         return {
           id: e.id,
-          episodeNumber: Number(e.episodeNumber) || 1,
+          episodeNumber: manualEpNum ?? (Number(e.episodeNumber) || 1),
+          ...(manualEpNum !== undefined ? { manualEpisodeNumber: manualEpNum } : {}),
+          ...(sourceFilename ? { sourceFilename } : {}),
           title: (e.title || '').trim(),
           duration: (e.duration || '45min').trim(),
           videoUrl: (e.videoUrl || '').trim(),
@@ -4457,16 +4532,24 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const seasonIdx = compactExistingSeasons.findIndex((s) => s.seasonNumber === seasonNum);
     if (seasonIdx >= 0) {
       const epMap = new Map<number, (typeof compactExistingSeasons)[number]['episodes'][number]>();
-      for (const e of compactExistingSeasons[seasonIdx].episodes) epMap.set(e.episodeNumber, e);
-      for (const e of compactNewEps) epMap.set(e.episodeNumber, e);
-      compactExistingSeasons[seasonIdx].episodes = Array.from(epMap.values()).sort(
-        (a, b) => a.episodeNumber - b.episodeNumber
-      );
+      for (const e of compactExistingSeasons[seasonIdx].episodes) {
+        epMap.set(getEffectiveEpisodeNumber(e), e);
+      }
+      for (const e of compactNewEps) {
+        epMap.set(getEffectiveEpisodeNumber(e), e);
+      }
+      compactExistingSeasons[seasonIdx].episodes = sortEpisodesList(
+        Array.from(epMap.values()) as Episode[],
+        seasonNum
+      ) as (typeof compactExistingSeasons)[number]['episodes'];
     } else {
       compactExistingSeasons.push({
         seasonNumber: seasonNum,
         title: `Season ${seasonNum}`,
-        episodes: [...compactNewEps].sort((a, b) => a.episodeNumber - b.episodeNumber),
+        episodes: sortEpisodesList(
+          [...compactNewEps] as Episode[],
+          seasonNum
+        ) as (typeof compactExistingSeasons)[number]['episodes'],
       });
       compactExistingSeasons.sort((a, b) => a.seasonNumber - b.seasonNumber);
     }

@@ -13,9 +13,19 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Episode, TVShow } from '../types';
+import {
+  compareDriveFilesByName,
+  compareEpisodes,
+  getEffectiveEpisodeNumber,
+  parseSeasonEpisodeFromFilename,
+  sortEpisodesList,
+} from '../lib/episodeSorting';
 
 export interface ParsedBulkEpisode {
   episodeNumber: number;
+  manualEpisodeNumber?: number;
+  sourceFilename?: string;
+  seasonNumber?: number;
   title: string;
   duration: string;
   videoUrl: string;
@@ -46,7 +56,12 @@ export function parseBulkEpisodeLines(
   const startNum = Math.max(1, Math.floor(Number(startingEpisodeNumber) || 1));
   const lines = (rawText || '').split(/\r?\n/);
   const urlGlobalRegex = /https?:\/\/[^\s"'<>|,;]+/gi;
-  const parsed: ParsedBulkEpisode[] = [];
+  const rawItems: Array<{
+    videoUrl: string;
+    labelPart: string;
+    parsedSeason: number | null;
+    parsedEpisode: number | null;
+  }> = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -59,7 +74,6 @@ export function parseBulkEpisodeLines(
     if (matches.length === 1) {
       const m = matches[0];
       const videoUrl = m[0].replace(/[),;]+$/, '').trim();
-      const epNum = startNum + parsed.length;
 
       let labelPart = line.slice(0, m.index ?? 0).trim();
       labelPart = labelPart.replace(/[-–—:|,\t]+$/, '').replace(/^["']|["']$/g, '').trim();
@@ -73,29 +87,90 @@ export function parseBulkEpisodeLines(
         labelPart = textCol || cols[0] || '';
       }
 
-      const title = labelPart || formatAutoEpisodeTitle(epNum, titleStyle);
-      parsed.push({
-        episodeNumber: epNum,
-        title,
-        duration: defaultDuration.trim() || '45min',
+      const parsedSE = labelPart
+        ? parseSeasonEpisodeFromFilename(labelPart)
+        : { seasonNumber: null, episodeNumber: null };
+
+      rawItems.push({
         videoUrl,
+        labelPart,
+        parsedSeason: parsedSE.seasonNumber,
+        parsedEpisode: parsedSE.episodeNumber,
       });
     } else {
       for (const m of matches) {
         const videoUrl = m[0].replace(/[),;]+$/, '').trim();
         if (!videoUrl) continue;
-        const epNum = startNum + parsed.length;
-        parsed.push({
-          episodeNumber: epNum,
-          title: formatAutoEpisodeTitle(epNum, titleStyle),
-          duration: defaultDuration.trim() || '45min',
+        rawItems.push({
           videoUrl,
+          labelPart: '',
+          parsedSeason: null,
+          parsedEpisode: null,
         });
       }
     }
   }
 
-  return parsed;
+  // Sort globally by Season ASC -> Episode ASC -> Natural filename sort ASC (never paste/Drive order)
+  const hasAnyParsedNum = rawItems.some(
+    (item) => item.parsedSeason !== null || item.parsedEpisode !== null
+  );
+  const orderedItems = hasAnyParsedNum
+    ? [...rawItems].sort((a, b) =>
+        compareEpisodes(
+          {
+            seasonNumber: a.parsedSeason ?? undefined,
+            episodeNumber: a.parsedEpisode ?? undefined,
+            sourceFilename: a.labelPart || undefined,
+            title: a.labelPart || undefined,
+          },
+          {
+            seasonNumber: b.parsedSeason ?? undefined,
+            episodeNumber: b.parsedEpisode ?? undefined,
+            sourceFilename: b.labelPart || undefined,
+            title: b.labelPart || undefined,
+          },
+          1,
+          1
+        )
+      )
+    : rawItems;
+
+  const usedNumbersBySeason = new Map<number, Set<number>>();
+  let fallbackCursor = startNum;
+
+  const parsed: ParsedBulkEpisode[] = orderedItems.map((item) => {
+    const bucketSeason = item.parsedSeason ?? 1;
+    if (!usedNumbersBySeason.has(bucketSeason)) {
+      usedNumbersBySeason.set(bucketSeason, new Set<number>());
+    }
+    const usedInSeason = usedNumbersBySeason.get(bucketSeason)!;
+
+    let epNum: number;
+    if (item.parsedEpisode !== null && !usedInSeason.has(item.parsedEpisode)) {
+      epNum = item.parsedEpisode;
+    } else {
+      while (usedInSeason.has(fallbackCursor)) {
+        fallbackCursor += 1;
+      }
+      epNum = fallbackCursor;
+      fallbackCursor += 1;
+    }
+    usedInSeason.add(epNum);
+
+    const title = item.labelPart || formatAutoEpisodeTitle(epNum, titleStyle);
+    return {
+      episodeNumber: epNum,
+      ...(item.labelPart ? { sourceFilename: item.labelPart } : {}),
+      ...(item.parsedSeason !== null ? { seasonNumber: item.parsedSeason } : {}),
+      title,
+      duration: defaultDuration.trim() || '45min',
+      videoUrl: item.videoUrl,
+    };
+  });
+
+  // Final pass ensures Season ASC -> Episode ASC -> Natural filename sort ASC
+  return parsed.sort((a, b) => compareEpisodes(a, b, 1, 1));
 }
 
 interface BulkAddEpisodesPanelProps {
@@ -108,6 +183,7 @@ interface BulkAddEpisodesPanelProps {
   }) => Promise<number>;
   onEditSingleEpisode?: (seasonNumber: number, ep: Episode) => void;
   onDeleteSingleEpisode?: (seasonNumber: number, ep: Episode) => void;
+  onUpdateEpisodeNumber?: (seasonNumber: number, ep: Episode, newEpNum: number) => Promise<void>;
 }
 
 export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
@@ -117,6 +193,7 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
   onSaveBulk,
   onEditSingleEpisode,
   onDeleteSingleEpisode,
+  onUpdateEpisodeNumber,
 }) => {
   const seasons = existingShow?.seasons || [];
   const defaultSeasonNumber =
@@ -142,6 +219,8 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
   const [successMsg, setSuccessMsg] = useState<string>('');
   const [episodeSearch, setEpisodeSearch] = useState<string>('');
   const [visibleEpCount, setVisibleEpCount] = useState<number>(60);
+  const [manualEpDrafts, setManualEpDrafts] = useState<Record<string, string>>({});
+  const [savingManualEpId, setSavingManualEpId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Build season dropdown options (existing seasons + next new season)
@@ -210,8 +289,9 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
         return;
       }
 
+      const sortedFiles = [...data.files].sort(compareDriveFilesByName);
       const start = Math.max(1, Number(startingEpisodeNumber) || 1);
-      const formattedLines = data.files.map((file, idx) => {
+      const formattedLines = sortedFiles.map((file, idx) => {
         const cleanName = (file.name || '').replace(/\.[^/.]+$/, '').trim();
         const label = cleanName && cleanName !== 'Episode' ? cleanName : `Episode ${start + idx}`;
         return `${label} - ${file.url}`;
@@ -219,7 +299,9 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
 
       setRawLinksText((prev) => (prev.trim() ? `${prev.trim()}\n${formattedLines.join('\n')}` : formattedLines.join('\n')));
       setDetectedEpisodes(null);
-      setSuccessMsg(`Imported ${data.files.length} videos from Google Drive folder. Review and click Create Episodes.`);
+      setSuccessMsg(
+        `Imported ${sortedFiles.length} videos from Google Drive folder (sorted by Season & Episode using natural sort). Review and click Create Episodes.`
+      );
     } catch {
       setErrorMsg('Network error reading Google Drive folder. Try pasting links or uploading a .txt/.csv file.');
     } finally {
@@ -298,7 +380,7 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
 
   const currentSeasonObj = seasons.find((s) => s.seasonNumber === seasonNumber);
   const filteredExistingEps = useMemo(() => {
-    const list = currentSeasonObj?.episodes || [];
+    const list = sortEpisodesList(currentSeasonObj?.episodes || [], seasonNumber);
     const q = episodeSearch.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -306,9 +388,37 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
         `ep ${ep.episodeNumber}`.includes(q) ||
         `episode ${ep.episodeNumber}`.includes(q) ||
         String(ep.episodeNumber).includes(q) ||
-        (ep.title || '').toLowerCase().includes(q)
+        String(getEffectiveEpisodeNumber(ep)).includes(q) ||
+        (ep.title || '').toLowerCase().includes(q) ||
+        (ep.sourceFilename || '').toLowerCase().includes(q)
     );
-  }, [currentSeasonObj, episodeSearch]);
+  }, [currentSeasonObj, episodeSearch, seasonNumber]);
+
+  const handleSaveManualEpisodeNum = async (ep: Episode) => {
+    if (!onUpdateEpisodeNumber) return;
+    const rawDraft = manualEpDrafts[ep.id];
+    const parsed = Math.floor(Number(rawDraft));
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setErrorMsg('Enter a valid Episode Number (1 or higher).');
+      return;
+    }
+    setSavingManualEpId(ep.id);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await onUpdateEpisodeNumber(seasonNumber, ep, parsed);
+      setManualEpDrafts((prev) => {
+        const next = { ...prev };
+        delete next[ep.id];
+        return next;
+      });
+      setSuccessMsg(`Updated "${ep.title}" to Episode ${parsed} (manual override saved).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save manual Episode Number.');
+    } finally {
+      setSavingManualEpId(null);
+    }
+  };
 
   const previewList = detectedEpisodes ?? liveParsed;
 
@@ -577,20 +687,66 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
           </div>
 
           <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
-            {filteredExistingEps.slice(0, visibleEpCount).map((ep) => (
+            {filteredExistingEps.slice(0, visibleEpCount).map((ep) => {
+              const effectiveNum = getEffectiveEpisodeNumber(ep);
+              const draftVal =
+                manualEpDrafts[ep.id] !== undefined
+                  ? manualEpDrafts[ep.id]
+                  : String(ep.manualEpisodeNumber ?? ep.episodeNumber ?? effectiveNum);
+              const hasManualOverride =
+                typeof ep.manualEpisodeNumber === 'number' && ep.manualEpisodeNumber > 0;
+              return (
               <div
                 key={ep.id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#181822] border border-white/5"
+                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#181822] border border-white/5"
               >
                 <div className="min-w-0 flex-1">
                   <p className="font-bold text-white truncate">
-                    Ep {ep.episodeNumber} · {ep.title}
+                    Ep {ep.manualEpisodeNumber ?? ep.episodeNumber} · {ep.title}
+                    {hasManualOverride && (
+                      <span className="ml-1.5 text-[9px] font-bold text-amber-300 uppercase">
+                        Manual
+                      </span>
+                    )}
                   </p>
                   <p className="text-[10px] text-gray-400 truncate font-mono">
                     {ep.duration} · {ep.videoUrl}
                   </p>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onUpdateEpisodeNumber && (
+                    <div className="flex items-center gap-1 bg-black/50 px-1.5 py-1 rounded-lg border border-white/10">
+                      <span className="text-[10px] text-gray-400 font-semibold">Ep #</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={draftVal}
+                        onChange={(e) =>
+                          setManualEpDrafts((prev) => ({
+                            ...prev,
+                            [ep.id]: e.target.value,
+                          }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveManualEpisodeNum(ep);
+                          }
+                        }}
+                        aria-label={`Manual episode number for ${ep.title}`}
+                        className="w-12 bg-transparent text-white font-mono text-[11px] font-bold text-center focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingManualEpId === ep.id}
+                        onClick={() => void handleSaveManualEpisodeNum(ep)}
+                        className="px-1.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black text-[10px] font-extrabold cursor-pointer"
+                        title="Save manual Episode Number override"
+                      >
+                        {savingManualEpId === ep.id ? '...' : 'Set'}
+                      </button>
+                    </div>
+                  )}
                   {onEditSingleEpisode && (
                     <button
                       type="button"
@@ -613,7 +769,8 @@ export const BulkAddEpisodesPanel: React.FC<BulkAddEpisodesPanelProps> = ({
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
 
             {filteredExistingEps.length > visibleEpCount && (
               <button
