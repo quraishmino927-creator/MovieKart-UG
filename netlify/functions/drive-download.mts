@@ -32,10 +32,17 @@ function getCorsOrigin(req: Request): string {
 }
 
 function buildCorsHeaders(req: Request, extra: Record<string, string> = {}): Headers {
+  let isStreamMode = false;
+  try {
+    const parsed = new URL(req.url);
+    isStreamMode = parsed.searchParams.get('mode') === 'stream';
+  } catch {
+    // ignore
+  }
   const headers = new Headers({
-    'Access-Control-Allow-Origin': getCorsOrigin(req),
+    'Access-Control-Allow-Origin': isStreamMode ? '*' : getCorsOrigin(req),
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Range',
+    'Access-Control-Allow-Headers': 'Content-Type, Range, If-Range',
     'Access-Control-Expose-Headers':
       'Content-Length, Content-Type, Content-Disposition, Content-Range, Accept-Ranges, X-Detected-Container, X-Source-Mime-Type',
     Vary: 'Origin',
@@ -595,11 +602,12 @@ export default async function handler(req: Request, runtimeApiKey?: string): Pro
     if (req.method === 'HEAD') {
       const normalizedType = contentType.split(';')[0].trim();
       const responseHeaders = buildCorsHeaders(req, {
-        'Content-Type': normalizedType.startsWith('video/') ? normalizedType : 'application/octet-stream',
-        'Cache-Control': 'no-store',
+        'Content-Type': normalizedType.startsWith('video/') ? normalizedType : 'video/mp4',
+        'Cache-Control': isInlineStream ? 'private, max-age=300' : 'no-store',
         'X-Accel-Buffering': 'no',
         'X-Content-Type-Options': 'nosniff',
         'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+        ...(isInlineStream ? { 'Content-Disposition': 'inline' } : {}),
       });
       const contentLength = upstream.headers.get('content-length');
       if (contentLength && /^\d+$/.test(contentLength)) responseHeaders.set('Content-Length', contentLength);
@@ -658,11 +666,13 @@ export default async function handler(req: Request, runtimeApiKey?: string): Pro
         ? detected.mimeType
         : normalizedType.startsWith('video/')
           ? normalizedType
-          : 'application/octet-stream';
+          : isInlineStream
+            ? 'video/mp4'
+            : 'application/octet-stream';
 
     const responseHeaders = buildCorsHeaders(req, {
       'Content-Type': outContentType,
-      'Cache-Control': 'no-store',
+      'Cache-Control': isInlineStream ? 'private, max-age=300' : 'no-store',
       'X-Accel-Buffering': 'no',
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',

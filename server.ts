@@ -1165,7 +1165,14 @@ async function startServer() {
   app.get('/api/download', handleUniversalDownload);
   app.get('/download', handleUniversalDownload);
 
-  app.all(['/api/drive-download', '/.netlify/functions/drive-download'], async (req: Request, res: Response) => {
+  const handleDriveProxy = (forceStreamMode: boolean) => async (req: Request, res: Response, next: NextFunction) => {
+    // Allow SPA navigation to /stream if no fileId query param is provided
+    const fileIdParam = typeof req.query.fileId === 'string' ? req.query.fileId.trim() : '';
+    if (forceStreamMode && req.path === '/stream' && !fileIdParam) {
+      next();
+      return;
+    }
+
     const reqAbortController = new AbortController();
     req.on('close', () => {
       if (!res.writableEnded) {
@@ -1174,20 +1181,23 @@ async function startServer() {
     });
 
     try {
-      const fullUrl = `http://${req.headers.host || 'localhost:3000'}${req.originalUrl}`;
+      const targetUrl = new URL(`http://${req.headers.host || 'localhost:3000'}${req.originalUrl}`);
+      if (forceStreamMode) {
+        targetUrl.searchParams.set('mode', 'stream');
+      }
       const headers = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (typeof value === 'string') headers.set(key, value);
         else if (Array.isArray(value)) headers.set(key, value.join(', '));
       }
 
-      const webReq = new globalThis.Request(fullUrl, {
+      const webReq = new globalThis.Request(targetUrl.toString(), {
         method: req.method,
         headers,
         signal: reqAbortController.signal,
       });
 
-      const webRes = await driveDownloadHandler(webReq);
+      const webRes = await driveDownloadHandler(webReq, process.env.GOOGLE_DRIVE_API_KEY);
       if (res.writableEnded || reqAbortController.signal.aborted) {
         await webRes.body?.cancel().catch(() => {});
         return;
@@ -1221,11 +1231,14 @@ async function startServer() {
       if (reqAbortController.signal.aborted) return;
       if (!res.headersSent) {
         res.status(502).json({
-          error: error instanceof Error ? error.message : 'Drive download proxy error',
+          error: error instanceof Error ? error.message : 'Drive proxy error',
         });
       }
     }
-  });
+  };
+
+  app.all(['/api/stream', '/api/drive-stream', '/stream'], handleDriveProxy(true));
+  app.all(['/api/drive-download', '/.netlify/functions/drive-download'], handleDriveProxy(false));
 
   app.all(['/proxy', '/api/video-proxy', '/.netlify/functions/video-proxy'], async (req: Request, res: Response) => {
     const reqAbortController = new AbortController();

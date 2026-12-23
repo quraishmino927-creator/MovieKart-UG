@@ -2,7 +2,6 @@ import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import {
   Play,
-  Pause,
   ArrowLeft,
   Download,
   CheckCircle2,
@@ -17,25 +16,24 @@ import {
   Clock,
   ExternalLink,
   SkipForward,
-  Maximize2,
-  Minimize2,
-  Volume2,
-  VolumeX,
   Trash2
 } from 'lucide-react';
 import { Episode, Movie, MusicVideo, TVShow, VJTrack } from '../types';
 import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
+  buildDriveStreamProxyUrl,
   buildNetlifyDriveDownloadUrl,
   buildSafeVideoFileName,
+  buildVideoProxyUrl,
   detectVideoHost,
   extractGoogleDriveFileId,
   getOfflineVideoRecord,
-  toDirectPlayableVideoUrl,
-  toIframePlayerUrl
+  isHttpMixedContentUrl,
+  toDirectPlayableVideoUrl
 } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
+import { CustomVideoPlayer } from './CustomVideoPlayer';
 
 type ActiveQuality = '240p' | '360p' | '480p' | '720p' | '1080p';
 
@@ -98,7 +96,6 @@ export const VideoPlayerModal: React.FC = () => {
   } = useMovieContext();
 
   const playerStageRef = useRef<HTMLDivElement | null>(null);
-  const offlineVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [activeQuality, setActiveQuality] = useState<ActiveQuality>('720p');
   const [usingBackupLink, setUsingBackupLink] = useState<boolean>(false);
@@ -106,11 +103,11 @@ export const VideoPlayerModal: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [activeVJTrack, setActiveVJTrack] = useState<VJTrack | null>(selectedVJTrack);
 
-  // App Player Foreground UI state on top of embedded Drive link
+  // Real playback state reported by our Plyr HTML5 <video> player
   const [isPlayingUi, setIsPlayingUi] = useState<boolean>(false);
+  const [controlsVisible, setControlsVisible] = useState<boolean>(true);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
-  const [volume, setVolume] = useState<number>(1);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [mediaDurationSec, setMediaDurationSec] = useState<number>(0);
 
   // Offline IndexedDB playback ONLY when opened with offlineOnly
   const [localOfflineUrl, setLocalOfflineUrl] = useState<string>('');
@@ -157,7 +154,7 @@ export const VideoPlayerModal: React.FC = () => {
     [url480p, url720p, url1080p]
   );
 
-  // Pick URL for chosen quality; ALL Drive links resolve to https://drive.google.com/file/d/FILE_ID/preview
+  // Pick URL for chosen quality; Drive links are converted to /api/stream?fileId=FILE_ID for our Plyr HTML5 player
   const resolveQualityUrl = useCallback(
     (q: ActiveQuality): string => {
       const ordered =
@@ -186,7 +183,11 @@ export const VideoPlayerModal: React.FC = () => {
           currentMusicVideo?.duration || item?.duration || parentMovie?.duration
         );
   const totalDurationSec =
-    item?.offlineOnly && offlineDurationSec > 0 ? offlineDurationSec : fallbackDurationSec;
+    mediaDurationSec > 0
+      ? mediaDurationSec
+      : item?.offlineOnly && offlineDurationSec > 0
+        ? offlineDurationSec
+        : fallbackDurationSec;
 
   useEffect(() => {
     setActiveVJTrack(selectedVJTrack);
@@ -199,19 +200,12 @@ export const VideoPlayerModal: React.FC = () => {
     setUsingBackupLink(false);
     setReloadNonce(0);
     setElapsedSec(item.startTime && item.startTime > 0 ? item.startTime : 0);
+    setMediaDurationSec(0);
     setIsPlayingUi(false);
+    setControlsVisible(true);
     setOfflineError('');
     setOfflineDurationSec(item.offlineOnly && item.durationSeconds ? item.durationSeconds : 0);
   }, [item?.id]);
-
-  // Advance foreground progress timer ONLY for online iframe player (offline <video> reports real time)
-  useEffect(() => {
-    if (!item || !isPlayingUi || item.offlineOnly) return;
-    const timer = setInterval(() => {
-      setElapsedSec((prev) => Math.min(totalDurationSec, prev + 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [item?.id, item?.offlineOnly, isPlayingUi, totalDurationSec]);
 
   // Lock body scroll while player is open
   useEffect(() => {
@@ -290,14 +284,6 @@ export const VideoPlayerModal: React.FC = () => {
     item?.offlineOnly && !checkingOfflineBlob && (!localOfflineUrl || Boolean(offlineError))
   );
 
-  // Sync volume & mute to real offline <video> element
-  useEffect(() => {
-    const vid = offlineVideoRef.current;
-    if (!vid || !isPlayingLocalOffline) return;
-    vid.volume = Math.max(0, Math.min(1, volume));
-    vid.muted = isMuted || volume === 0;
-  }, [volume, isMuted, isPlayingLocalOffline, localOfflineUrl]);
-
   const trimmedActiveUrl = (activeRawUrl || '').trim();
   const hostInfo = detectVideoHost(trimmedActiveUrl);
   const isYouTube =
@@ -324,15 +310,21 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(trimmedActiveUrl) : '';
 
-  // Source: Same embedded Google link (https://drive.google.com/file/d/FILE_ID/preview) for ALL videos
-  const iframeSrc = (() => {
+  // NO Google Drive iframe! Extract Drive File ID and stream via our own proxy (/api/stream?fileId=...).
+  const driveFileId = !item?.offlineOnly && !isYouTube ? extractGoogleDriveFileId(trimmedActiveUrl) : null;
+  const directHtml5VideoSrc = (() => {
     if (item?.offlineOnly) return localOfflineUrl;
-    if (!trimmedActiveUrl) return '';
-    if (isYouTube) return youtubeSrc;
-    return toIframePlayerUrl(trimmedActiveUrl);
+    if (!trimmedActiveUrl || isYouTube) return '';
+    if (driveFileId) {
+      return buildDriveStreamProxyUrl(driveFileId);
+    }
+    if (isHttpMixedContentUrl(trimmedActiveUrl)) {
+      return buildVideoProxyUrl(trimmedActiveUrl);
+    }
+    return trimmedActiveUrl;
   })();
 
-  const streamKey = `${item?.id || 'none'}:${activeQuality}:${iframeSrc}:${reloadNonce}`;
+  const playableSource = isYouTube ? youtubeSrc : directHtml5VideoSrc;
 
   const safeOriginalExternalUrl = (() => {
     if (!trimmedActiveUrl) return '';
@@ -508,34 +500,6 @@ export const VideoPlayerModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [item?.id]);
 
-  const handleToggleFullscreen = async () => {
-    const stageEl = playerStageRef.current as
-      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
-      | null;
-    if (!stageEl) return;
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-        return;
-      }
-      if (typeof stageEl.requestFullscreen === 'function') {
-        await stageEl.requestFullscreen();
-      } else if (typeof stageEl.webkitRequestFullscreen === 'function') {
-        await stageEl.webkitRequestFullscreen();
-      }
-      try {
-        const orientation = screen.orientation as ScreenOrientation & {
-          lock?: (o: 'landscape' | 'portrait') => Promise<void>;
-        };
-        await orientation?.lock?.('landscape');
-      } catch {
-        // orientation lock optional
-      }
-    } catch {
-      // Ignore fullscreen denial
-    }
-  };
-
   const handleQualityChange = (q: ActiveQuality) => {
     setUsingBackupLink(false);
     setActiveQuality(q);
@@ -543,16 +507,10 @@ export const VideoPlayerModal: React.FC = () => {
   };
 
   const handleReload = () => {
-    if (item?.offlineOnly && offlineVideoRef.current) {
-      setOfflineError('');
-      offlineVideoRef.current.load();
-      void offlineVideoRef.current.play().catch(() => {});
-      showToast('Reloading offline video...');
-      return;
-    }
+    setOfflineError('');
     setReloadNonce((n) => n + 1);
     setIsPlayingUi(false);
-    showToast('Reloading player...');
+    showToast(item?.offlineOnly ? 'Reloading offline video...' : 'Reloading stream...');
   };
 
   const handleDeleteAndRedownload = () => {
@@ -649,8 +607,7 @@ export const VideoPlayerModal: React.FC = () => {
     currentShow?.synopsis ||
     '';
 
-  const progressPercent =
-    totalDurationSec > 0 ? Math.min(100, (elapsedSec / totalDurationSec) * 100) : 0;
+  const showOverlays = !isPlayingUi || controlsVisible || isYouTube;
 
   return (
     <div className="fixed inset-0 w-screen h-[100dvh] z-[100] bg-[#070709] flex flex-col overflow-y-auto">
@@ -702,89 +659,64 @@ export const VideoPlayerModal: React.FC = () => {
               </button>
             </div>
           </div>
-        ) : !iframeSrc ? (
+        ) : !playableSource ? (
           <div className="w-full max-w-md mx-auto text-center p-6 space-y-3">
             <AlertCircle className="w-10 h-10 text-[#E50914] mx-auto" />
             <h3 className="text-sm sm:text-base font-extrabold text-white">No Streaming Link</h3>
             <p className="text-xs text-gray-300">
-              Add a Google Drive link in Admin Panel for this title.
+              Add a Google Drive or MP4 link in Admin Panel for this title.
             </p>
           </div>
         ) : (
           <>
-            {item.offlineOnly ? (
-              /* OFFLINE SOURCE: Real local HTML5 <video> element playing verified MP4 from IndexedDB */
-              <video
-                ref={offlineVideoRef}
-                key={`offline:${item.id}:${reloadNonce}`}
-                src={localOfflineUrl}
-                playsInline
-                preload="auto"
-                autoPlay
-                className="w-full h-full bg-black object-contain"
-                onClick={() => {
-                  const vid = offlineVideoRef.current;
-                  if (!vid) return;
-                  if (vid.paused) {
-                    void vid.play().catch(() => {});
-                  } else {
-                    vid.pause();
-                  }
-                }}
-                onLoadedMetadata={(e) => {
-                  const vid = e.currentTarget;
-                  if (vid.videoWidth <= 0 || vid.videoHeight <= 0) {
-                    setOfflineError('Saved video has no picture track (corrupt file).');
-                    setIsPlayingUi(false);
-                    return;
-                  }
-                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                    setOfflineDurationSec(vid.duration);
-                  }
-                  vid.volume = Math.max(0, Math.min(1, volume));
-                  vid.muted = isMuted || volume === 0;
-                  setOfflineError('');
-                }}
-                onTimeUpdate={(e) => {
-                  const vid = e.currentTarget;
-                  setElapsedSec(vid.currentTime || 0);
-                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                    setOfflineDurationSec(vid.duration);
-                  }
-                }}
-                onPlay={() => setIsPlayingUi(true)}
-                onPause={() => setIsPlayingUi(false)}
-                onEnded={() => setIsPlayingUi(false)}
-                onVolumeChange={(e) => {
-                  const vid = e.currentTarget;
-                  setVolume(vid.volume);
-                  setIsMuted(vid.muted || vid.volume === 0);
-                }}
-                onError={() => {
-                  setIsPlayingUi(false);
-                  setOfflineError('Offline video failed to decode. Delete and re-download.');
-                }}
-              />
-            ) : (
-              /* BACKGROUND SOURCE: Embedded Google Drive Preview (/preview) cropped to hide Drive top bar, Drive logo & Drive bottom bar */
+            {isYouTube ? (
+              /* YouTube ONLY (trailers / YouTube music videos) */
               <iframe
-                key={streamKey}
-                src={iframeSrc}
+                key={`yt:${item.id}:${youtubeSrc}:${reloadNonce}`}
+                src={youtubeSrc}
                 title={item.title}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
                 allowFullScreen
                 onLoad={() => setIsPlayingUi(true)}
-                style={
-                  isYouTube
-                    ? { height: '100%' }
-                    : { height: 'calc(100% + 106px)', marginTop: '-56px' }
-                }
-                className="w-full border-0 bg-black"
+                className="w-full h-full border-0 bg-black"
+              />
+            ) : (
+              /* MOVIEKART'S OWN HTML5 VIDEO PLAYER (Plyr) — zero Google Drive iframe or Google controls */
+              <CustomVideoPlayer
+                src={directHtml5VideoSrc}
+                poster={item.backdropUrl || item.posterUrl}
+                title={item.title}
+                startTime={item.startTime && item.startTime > 0 ? item.startTime : 0}
+                autoPlay={Boolean(item.offlineOnly)}
+                isOffline={Boolean(item.offlineOnly)}
+                reloadNonce={reloadNonce}
+                hasBackupLink={hasBackupLink}
+                usingBackupLink={usingBackupLink}
+                onToggleBackup={() => setUsingBackupLink((prev) => !prev)}
+                originalUrl={safeOriginalExternalUrl}
+                onTimeUpdate={(ct, dur) => {
+                  setElapsedSec(ct);
+                  if (dur > 0) {
+                    setMediaDurationSec(dur);
+                    if (item.offlineOnly) setOfflineDurationSec(dur);
+                  }
+                }}
+                onPlayStateChange={setIsPlayingUi}
+                onControlsVisibilityChange={setControlsVisible}
+                onFullscreenChange={setIsFullscreen}
+                onReload={handleReload}
+                onFatalError={(msg) => {
+                  if (item.offlineOnly) setOfflineError(msg);
+                }}
               />
             )}
 
-            {/* FOREGROUND TOP BAR: [← Back small] [Title small] [480p small pill] [720p small pill RED] [1080p small pill] */}
-            <div className="absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-2 sm:px-3 py-2 flex items-center justify-between gap-1.5">
+            {/* TOP BAR: [← Back] [Title] [Quality Buttons: 240p / 360p / 480p / 720p / 1080p] */}
+            <div
+              className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 sm:px-3 py-2 flex items-center justify-between gap-1.5 transition-opacity duration-200 ${
+                showOverlays ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
               <button
                 type="button"
                 onClick={handleExitPlayer}
@@ -824,8 +756,12 @@ export const VideoPlayerModal: React.FC = () => {
               )}
             </div>
 
-            {/* FOREGROUND LEFT OVERLAY: [❤️ Liked small] [Share small] */}
-            <div className="absolute left-2 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5">
+            {/* LEFT OVERLAY: Compact [Like] [Share] pills (auto-hide with player controls) */}
+            <div
+              className={`absolute left-2 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5 transition-opacity duration-200 ${
+                showOverlays ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
               <button
                 type="button"
                 onClick={handleToggleLike}
@@ -847,120 +783,6 @@ export const VideoPlayerModal: React.FC = () => {
                 <Share2 className="w-3 h-3 text-red-400" />
                 <span>Share</span>
               </button>
-            </div>
-
-            {/* FOREGROUND BOTTOM BAR: Thin progress bar, Small time, Small volume, Small fullscreen */}
-            <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black via-black/90 to-transparent px-2.5 sm:px-3.5 pb-1.5 pt-4 space-y-1">
-              {/* Thin Progress Bar */}
-              <div className="relative w-full h-1 rounded-full bg-white/25 overflow-hidden">
-                <div
-                  className="absolute inset-y-0 left-0 bg-[#E50914] rounded-full transition-all duration-300"
-                  style={{ width: `${progressPercent}%` }}
-                />
-                <input
-                  type="range"
-                  min={0}
-                  max={totalDurationSec}
-                  step={item.offlineOnly ? 0.1 : 1}
-                  value={Math.min(elapsedSec, totalDurationSec)}
-                  onChange={(e) => {
-                    const nextTime = Number(e.target.value);
-                    setElapsedSec(nextTime);
-                    if (item.offlineOnly && offlineVideoRef.current) {
-                      offlineVideoRef.current.currentTime = nextTime;
-                    }
-                  }}
-                  aria-label="Progress"
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                />
-              </div>
-
-              {/* Small Time + Small Volume + Small Fullscreen */}
-              <div className="flex items-center justify-between gap-2 text-white">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (item.offlineOnly && offlineVideoRef.current) {
-                        const vid = offlineVideoRef.current;
-                        if (vid.paused) {
-                          void vid.play().catch(() => {});
-                        } else {
-                          vid.pause();
-                        }
-                        return;
-                      }
-                      setIsPlayingUi((p) => !p);
-                    }}
-                    aria-label={isPlayingUi ? 'Pause' : 'Play'}
-                    className="p-1 rounded hover:bg-white/15 cursor-pointer"
-                  >
-                    {isPlayingUi ? (
-                      <Pause className="w-3.5 h-3.5 fill-white" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-white" />
-                    )}
-                  </button>
-                  <span className="text-[10px] font-semibold tabular-nums text-gray-200">
-                    {formatTime(elapsedSec)} / {formatTime(totalDurationSec)}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextMuted = !isMuted;
-                        setIsMuted(nextMuted);
-                        if (item.offlineOnly && offlineVideoRef.current) {
-                          offlineVideoRef.current.muted = nextMuted;
-                        }
-                      }}
-                      aria-label={isMuted ? 'Unmute' : 'Mute'}
-                      className="p-1 rounded hover:bg-white/15 cursor-pointer"
-                    >
-                      {isMuted || volume === 0 ? (
-                        <VolumeX className="w-3.5 h-3.5 text-red-400" />
-                      ) : (
-                        <Volume2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.1}
-                      value={isMuted ? 0 : volume}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setVolume(val);
-                        setIsMuted(val === 0);
-                        if (item.offlineOnly && offlineVideoRef.current) {
-                          offlineVideoRef.current.volume = val;
-                          offlineVideoRef.current.muted = val === 0;
-                        }
-                      }}
-                      aria-label="Volume"
-                      className="w-12 accent-[#E50914] h-1 cursor-pointer"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleFullscreen()}
-                    aria-label={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-                    title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-                    className="p-1 rounded hover:bg-white/15 cursor-pointer"
-                  >
-                    {isFullscreen ? (
-                      <Minimize2 className="w-3.5 h-3.5" />
-                    ) : (
-                      <Maximize2 className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-              </div>
             </div>
           </>
         )}

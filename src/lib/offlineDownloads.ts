@@ -165,6 +165,20 @@ export function buildNetlifyDriveDownloadUrl(fileId: string, filename?: string):
 }
 
 /**
+ * Builds our first-party streaming proxy URL for a Google Drive File ID.
+ * User -> Our Plyr HTML5 Player -> /api/stream (Worker/Server adds GOOGLE_DRIVE_API_KEY) -> Drive bytes.
+ */
+export function buildDriveStreamProxyUrl(fileId: string, quality?: string): string {
+  const cleanId = (fileId || '').trim();
+  if (!cleanId) return '';
+  let url = `/api/stream?fileId=${encodeURIComponent(cleanId)}`;
+  if (quality && quality.trim()) {
+    url += `&quality=${encodeURIComponent(quality.trim())}`;
+  }
+  return url;
+}
+
+/**
  * Normalizes HTTPS video links (Firebase, CDN MP4, Google Drive) for DIRECT <video src> playback
  * with zero Worker proxy. Converts Drive /view, /preview, /open links into direct HTTPS download URLs.
  */
@@ -173,39 +187,23 @@ export function toDirectPlayableVideoUrl(rawUrl: string): string {
   if (!trimmed) return '';
   const driveFileId = extractGoogleDriveFileId(trimmed);
   if (driveFileId) {
-    const lower = trimmed.toLowerCase();
-    if (
-      lower.includes('drive.usercontent.google.com/download') ||
-      lower.includes('drive.google.com/uc?')
-    ) {
-      return trimmed.replace(/^http:\/\//i, 'https://');
-    }
-    return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveFileId)}&export=download&confirm=t`;
+    return buildDriveStreamProxyUrl(driveFileId);
   }
   return trimmed;
 }
 
 /**
- * Converts any Google Drive URL (/view, /preview, /uc, /open, drive.usercontent.google.com)
- * into the Google Drive Preview Embed iframe URL: https://drive.google.com/file/d/FILE_ID/preview
- * Works for BOTH MP4 and MKV files inside an iframe with full play controls.
- */
-export function toGoogleDrivePreviewEmbedUrl(rawUrl: string): string {
-  const fileId = extractGoogleDriveFileId(rawUrl);
-  if (!fileId) return '';
-  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
-}
-
-/**
- * Resolves any movie/video link into an iframe-embeddable URL.
- * Google Drive links always use Drive Preview Embed (/preview).
+ * Resolves non-Drive embed links (e.g. YouTube, Streamtape, MixDrop) into an embeddable URL.
+ * Google Drive links NEVER use Google's preview iframe embed.
  */
 export function toIframePlayerUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
 
-  const drivePreview = toGoogleDrivePreviewEmbedUrl(trimmed);
-  if (drivePreview) return drivePreview;
+  // Never embed Google Drive preview iframes
+  if (extractGoogleDriveFileId(trimmed)) {
+    return buildDriveStreamProxyUrl(extractGoogleDriveFileId(trimmed)!);
+  }
 
   const lower = trimmed.toLowerCase();
   if (lower.includes('streamtape') && trimmed.includes('/v/')) {
