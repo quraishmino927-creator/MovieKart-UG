@@ -22,7 +22,6 @@ import { Episode, Movie, MusicVideo, TVShow, VJTrack } from '../types';
 import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
 import { isYouTubeUrl, toYouTubeEmbedUrl, resolveYouTubeStream } from '../lib/liveChannels';
 import {
-  buildDriveStreamProxyUrl,
   buildNetlifyDriveDownloadUrl,
   buildSafeVideoFileName,
   buildVideoProxyUrl,
@@ -30,7 +29,8 @@ import {
   extractGoogleDriveFileId,
   getOfflineVideoRecord,
   isHttpMixedContentUrl,
-  toDirectPlayableVideoUrl
+  toDirectPlayableVideoUrl,
+  toGoogleDrivePreviewEmbedUrl
 } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 import { CustomVideoPlayer } from './CustomVideoPlayer';
@@ -154,7 +154,7 @@ export const VideoPlayerModal: React.FC = () => {
     [url480p, url720p, url1080p]
   );
 
-  // Pick URL for chosen quality; Drive links are converted to /api/stream?fileId=FILE_ID for our Plyr HTML5 player
+  // Pick URL for chosen quality (480p / 720p / 1080p)
   const resolveQualityUrl = useCallback(
     (q: ActiveQuality): string => {
       const ordered =
@@ -310,21 +310,24 @@ export const VideoPlayerModal: React.FC = () => {
 
   const youtubeSrc = isYouTube ? resolvedYoutubeUrl || toYouTubeEmbedUrl(trimmedActiveUrl) : '';
 
-  // NO Google Drive iframe! Extract Drive File ID and stream via our own proxy (/api/stream?fileId=...).
-  const driveFileId = !item?.offlineOnly && !isYouTube ? extractGoogleDriveFileId(trimmedActiveUrl) : null;
+  // When HOST is DRIVE, extract FILE_ID and play with Google Drive iframe embed (/preview) so MKV & MP4 both play cleanly.
+  const driveFileId =
+    !item?.offlineOnly && !isYouTube ? extractGoogleDriveFileId(trimmedActiveUrl) : null;
+  const isDrive = Boolean(
+    !item?.offlineOnly && !isYouTube && (hostInfo.kind === 'drive' || driveFileId)
+  );
+  const driveEmbedSrc = isDrive ? toGoogleDrivePreviewEmbedUrl(trimmedActiveUrl) : '';
+
   const directHtml5VideoSrc = (() => {
     if (item?.offlineOnly) return localOfflineUrl;
-    if (!trimmedActiveUrl || isYouTube) return '';
-    if (driveFileId) {
-      return buildDriveStreamProxyUrl(driveFileId);
-    }
+    if (!trimmedActiveUrl || isYouTube || isDrive) return '';
     if (isHttpMixedContentUrl(trimmedActiveUrl)) {
       return buildVideoProxyUrl(trimmedActiveUrl);
     }
     return trimmedActiveUrl;
   })();
 
-  const playableSource = isYouTube ? youtubeSrc : directHtml5VideoSrc;
+  const playableSource = isYouTube ? youtubeSrc : isDrive ? driveEmbedSrc : directHtml5VideoSrc;
 
   const safeOriginalExternalUrl = (() => {
     if (!trimmedActiveUrl) return '';
@@ -607,7 +610,7 @@ export const VideoPlayerModal: React.FC = () => {
     currentShow?.synopsis ||
     '';
 
-  const showOverlays = !isPlayingUi || controlsVisible || isYouTube;
+  const showOverlays = !isPlayingUi || controlsVisible || isYouTube || isDrive;
 
   return (
     <div className="fixed inset-0 w-screen h-[100dvh] z-[100] bg-[#070709] flex flex-col overflow-y-auto">
@@ -675,13 +678,28 @@ export const VideoPlayerModal: React.FC = () => {
                 key={`yt:${item.id}:${youtubeSrc}:${reloadNonce}`}
                 src={youtubeSrc}
                 title={item.title}
+                width="100%"
+                height="100%"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
                 allowFullScreen
                 onLoad={() => setIsPlayingUi(true)}
                 className="w-full h-full border-0 bg-black"
               />
+            ) : isDrive ? (
+              /* Google Drive (MKV & MP4): play via /preview iframe embed — never a <video> tag */
+              <iframe
+                key={`drive:${item.id}:${driveEmbedSrc}:${reloadNonce}`}
+                src={driveEmbedSrc}
+                title={item.title}
+                width="100%"
+                height="100%"
+                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                allowFullScreen
+                onLoad={() => setIsPlayingUi(true)}
+                className="w-full h-full border-0 bg-black"
+              />
             ) : (
-              /* MOVIEKART'S OWN HTML5 VIDEO PLAYER (Plyr) — zero Google Drive iframe or Google controls */
+              /* All other hosts & offline downloads: MovieKart's own Plyr HTML5 video player */
               <CustomVideoPlayer
                 src={directHtml5VideoSrc}
                 poster={item.backdropUrl || item.posterUrl}
@@ -713,14 +731,14 @@ export const VideoPlayerModal: React.FC = () => {
 
             {/* TOP BAR: [← Back] [Title] [Quality Buttons: 240p / 360p / 480p / 720p / 1080p] */}
             <div
-              className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 sm:px-3 py-2 flex items-center justify-between gap-1.5 transition-opacity duration-200 ${
-                showOverlays ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              className={`absolute inset-x-0 top-0 z-20 pointer-events-none bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 sm:px-3 py-2 flex items-center justify-between gap-1.5 transition-opacity duration-200 ${
+                showOverlays ? 'opacity-100' : 'opacity-0'
               }`}
             >
               <button
                 type="button"
                 onClick={handleExitPlayer}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/70 hover:bg-[#E50914] text-white text-[11px] font-bold border border-white/15 transition-colors cursor-pointer shrink-0"
+                className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/70 hover:bg-[#E50914] text-white text-[11px] font-bold border border-white/15 transition-colors cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-3 h-3" />
                 <span>Back</span>
@@ -731,7 +749,7 @@ export const VideoPlayerModal: React.FC = () => {
               </h2>
 
               {!isYouTube && !item.offlineOnly && (
-                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 shrink-0">
                   {QUALITIES.map((q) => {
                     const active = activeQuality === q;
                     return (
@@ -758,14 +776,14 @@ export const VideoPlayerModal: React.FC = () => {
 
             {/* LEFT OVERLAY: Compact [Like] [Share] pills (auto-hide with player controls) */}
             <div
-              className={`absolute left-2 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5 transition-opacity duration-200 ${
-                showOverlays ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              className={`absolute left-2 top-1/2 -translate-y-1/2 z-20 pointer-events-none flex flex-col gap-1.5 transition-opacity duration-200 ${
+                showOverlays ? 'opacity-100' : 'opacity-0'
               }`}
             >
               <button
                 type="button"
                 onClick={handleToggleLike}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-extrabold border backdrop-blur-sm transition-colors cursor-pointer ${
+                className={`pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-extrabold border backdrop-blur-sm transition-colors cursor-pointer ${
                   isLiked
                     ? 'bg-[#E50914]/90 text-white border-[#E50914]'
                     : 'bg-black/70 hover:bg-black/90 text-white border-white/15'
@@ -778,7 +796,7 @@ export const VideoPlayerModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleShareItem()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/70 hover:bg-black/90 text-white text-[10px] font-bold border border-white/15 backdrop-blur-sm transition-colors cursor-pointer"
+                className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/70 hover:bg-black/90 text-white text-[10px] font-bold border border-white/15 backdrop-blur-sm transition-colors cursor-pointer"
               >
                 <Share2 className="w-3 h-3 text-red-400" />
                 <span>Share</span>

@@ -193,17 +193,25 @@ export function toDirectPlayableVideoUrl(rawUrl: string): string {
 }
 
 /**
- * Resolves non-Drive embed links (e.g. YouTube, Streamtape, MixDrop) into an embeddable URL.
- * Google Drive links NEVER use Google's preview iframe embed.
+ * Extracts FILE_ID from any Google Drive link format and builds the iframe preview embed URL:
+ * https://drive.google.com/file/d/FILE_ID/preview
+ * Plays both MKV and MP4 files natively using Google Drive's own web player.
+ */
+export function toGoogleDrivePreviewEmbedUrl(rawUrl: string): string {
+  const fileId = extractGoogleDriveFileId(rawUrl);
+  if (!fileId) return '';
+  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+}
+
+/**
+ * Resolves embeddable URLs for Google Drive, Streamtape, MixDrop, and similar hosts.
  */
 export function toIframePlayerUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
 
-  // Never embed Google Drive preview iframes
-  if (extractGoogleDriveFileId(trimmed)) {
-    return buildDriveStreamProxyUrl(extractGoogleDriveFileId(trimmed)!);
-  }
+  const drivePreview = toGoogleDrivePreviewEmbedUrl(trimmed);
+  if (drivePreview) return drivePreview;
 
   const lower = trimmed.toLowerCase();
   if (lower.includes('streamtape') && trimmed.includes('/v/')) {
