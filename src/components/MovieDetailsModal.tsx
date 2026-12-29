@@ -12,10 +12,16 @@ import {
   Loader2,
   Volume2,
   Share2,
+  Link2,
   Film,
   Eye,
   LogIn
 } from 'lucide-react';
+import {
+  formatMovieShareDescription,
+  formatMovieShareTitle,
+  getMovieShareUrl,
+} from '../lib/movieShare';
 
 function formatViewCount(views?: number): string {
   const n = Math.max(0, Math.floor(views || 0));
@@ -44,6 +50,7 @@ export const MovieDetailsModal: React.FC = () => {
   const [selectedVJId, setSelectedVJId] = useState<string | undefined>(undefined);
   const [downloadQuality, setDownloadQuality] = useState<string>('1080p FHD');
   const [hoverRating, setHoverRating] = useState<number>(0);
+  const [linkCopied, setLinkCopied] = useState<boolean>(false);
 
   if (!selectedMovieForDetails) return null;
 
@@ -73,16 +80,49 @@ export const MovieDetailsModal: React.FC = () => {
     .filter((m) => m.genre === movie.genre && m.id !== movie.id)
     .slice(0, 4);
 
-  const handleShare = () => {
-    if (navigator.share) {
-      navigator.share({
-        title: `MovieKart UG: ${movie.title}`,
-        text: `Watch ${movie.title} with VJ commentary on MovieKart UG!`,
-        url: window.location.href
-      }).catch(() => {});
-    } else {
-      showToast('Movie link copied to clipboard!');
+  const copyMovieLink = async (url: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const tempInput = document.createElement('input');
+        tempInput.value = url;
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      }
+      setLinkCopied(true);
+      showToast('Movie link copied! Paste it on WhatsApp for preview.');
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      showToast(url);
     }
+  };
+
+  const handleShare = async () => {
+    const shareUrl = getMovieShareUrl(movie);
+    const shareTitle = formatMovieShareTitle(movie);
+    const shareText = formatMovieShareDescription(movie);
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: shareUrl
+        });
+        return;
+      } catch (err) {
+        // If user cancelled the share sheet, don't overwrite clipboard silently
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+    await copyMovieLink(shareUrl);
+  };
+
+  const handleCopyShareLink = async () => {
+    await copyMovieLink(getMovieShareUrl(movie));
   };
 
   const handleRequireLogin = () => {
@@ -256,11 +296,32 @@ export const MovieDetailsModal: React.FC = () => {
             {/* Share */}
             <button
               type="button"
-              onClick={handleShare}
-              className="p-3 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition-colors cursor-pointer"
-              title="Share Film"
+              onClick={() => void handleShare()}
+              className="flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition-colors cursor-pointer text-xs sm:text-sm font-medium whitespace-nowrap"
+              title="Share Movie Link"
             >
-              <Share2 className="w-5 h-5" />
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span>Share</span>
+            </button>
+
+            {/* Copy Movie Link */}
+            <button
+              type="button"
+              onClick={() => void handleCopyShareLink()}
+              className="flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition-colors cursor-pointer text-xs sm:text-sm font-medium whitespace-nowrap"
+              title="Copy direct movie share link for WhatsApp"
+            >
+              {linkCopied ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-emerald-400">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-4 h-4 shrink-0" />
+                  <span>Copy Link</span>
+                </>
+              )}
             </button>
           </div>
 

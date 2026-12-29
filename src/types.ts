@@ -268,6 +268,7 @@ export interface QualityLinksMap {
 
 export interface Movie {
   id: string;
+  slug?: string;
   title: string;
   genre: Genre;
   year: number;

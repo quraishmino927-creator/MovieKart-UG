@@ -34,6 +34,11 @@ import {
 } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 import { CustomVideoPlayer } from './CustomVideoPlayer';
+import {
+  formatMovieShareDescription,
+  formatMovieShareTitle,
+  getMovieShareUrl
+} from '../lib/movieShare';
 
 type ActiveQuality = '240p' | '360p' | '480p' | '720p' | '1080p';
 
@@ -542,19 +547,25 @@ export const VideoPlayerModal: React.FC = () => {
 
   const handleShareItem = async () => {
     if (!item) return;
-    const titleLabel = isMusicVideo
-      ? `${currentMusicVideo?.title || item.title} - ${currentMusicVideo?.artist || item.artist || ''}`
-      : item.title;
-    const shareUrl =
-      typeof window !== 'undefined'
+    const isMovieShare = Boolean(parentMovie && !isMusicVideo && !currentShow);
+    const titleLabel = isMovieShare && parentMovie
+      ? formatMovieShareTitle(parentMovie)
+      : isMusicVideo
+        ? `${currentMusicVideo?.title || item.title} - ${currentMusicVideo?.artist || item.artist || ''}`
+        : item.title;
+    const shareUrl = isMovieShare && parentMovie
+      ? getMovieShareUrl(parentMovie)
+      : typeof window !== 'undefined'
         ? window.location.origin
-        : 'https://moviekart-ug.quraishmino927.workers.dev';
-    const shareText = `Watch "${titleLabel}" on MovieKart UG`;
+        : 'https://moviekartug.netlify.app';
+    const shareText = isMovieShare && parentMovie
+      ? formatMovieShareDescription(parentMovie)
+      : `Watch "${titleLabel}" on MovieKart`;
 
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({
-          title: `${titleLabel} | MovieKart UG`,
+          title: isMovieShare ? titleLabel : `${titleLabel} | MovieKart`,
           text: shareText,
           url: shareUrl
         });
@@ -566,14 +577,14 @@ export const VideoPlayerModal: React.FC = () => {
 
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(`${shareText} — ${shareUrl}`);
-        showToast('Link copied!');
+        await navigator.clipboard.writeText(isMovieShare ? shareUrl : `${shareText} — ${shareUrl}`);
+        showToast(isMovieShare ? 'Movie link copied!' : 'Link copied!');
         return;
       }
     } catch {
       // ignore
     }
-    showToast(shareText);
+    showToast(shareUrl);
   };
 
   if (!item) return null;

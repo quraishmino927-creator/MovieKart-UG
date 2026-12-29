@@ -20,6 +20,11 @@ import {
   sortSeasonsAndEpisodes,
 } from '../lib/episodeSorting';
 import {
+  extractMovieSlugOrIdFromPath,
+  findMovieBySlugOrId,
+  getMovieSharePath,
+} from '../lib/movieShare';
+import {
   RealDeviceStorageInfo,
   getRealDeviceStorageInfo,
   getAllOfflineVideoMeta,
@@ -662,6 +667,12 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       setActiveTabState(
         isAdminPath() ? 'admin' : isPosterPath() ? 'poster' : isPremieresPath() ? 'premieres' : 'home'
       );
+      if (typeof window !== 'undefined') {
+        const slugOrId = extractMovieSlugOrIdFromPath(window.location.pathname);
+        if (!slugOrId) {
+          setSelectedMovieForDetails(null);
+        }
+      }
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -1206,6 +1217,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               typeof data.englishGenre === 'string' && data.englishGenre.trim()
                 ? (data.englishGenre.trim() as EnglishGenre)
                 : undefined,
+            slug: typeof data.slug === 'string' && data.slug.trim() ? data.slug.trim() : undefined,
             vjName: rawVjName || loadedVjTracks[0]?.name || '',
             vjTracks: loadedVjTracks,
             viewsCount: realViewsCount,
@@ -1235,6 +1247,28 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     return () => unsubscribe();
   }, [currentUser?.id, currentUser?.email]);
+
+  // Auto-open the shared movie when a visitor opens /movie/MOVIE_ID or /movie/movie-name-id directly
+  const handledDeepLinkRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || movies.length === 0) return;
+    const syncDeepLinkedMovie = () => {
+      const slugOrId = extractMovieSlugOrIdFromPath(window.location.pathname);
+      if (!slugOrId) {
+        handledDeepLinkRef.current = null;
+        return;
+      }
+      if (handledDeepLinkRef.current === slugOrId) return;
+      const matched = findMovieBySlugOrId(movies, slugOrId);
+      if (matched) {
+        handledDeepLinkRef.current = slugOrId;
+        setSelectedMovieForDetails(matched);
+      }
+    };
+    syncDeepLinkedMovie();
+    window.addEventListener('popstate', syncDeepLinkedMovie);
+    return () => window.removeEventListener('popstate', syncDeepLinkedMovie);
+  }, [movies]);
 
   // 3. Real-time Firestore listener for "tvshows" collection
   useEffect(() => {
@@ -3148,10 +3182,21 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const openMovieDetails = (movie: Movie) => {
     setSelectedMovieForDetails(movie);
+    if (typeof window !== 'undefined') {
+      const sharePath = getMovieSharePath(movie);
+      if (window.location.pathname !== sharePath) {
+        window.history.pushState({}, '', sharePath);
+      }
+      handledDeepLinkRef.current = extractMovieSlugOrIdFromPath(sharePath);
+    }
   };
 
   const closeMovieDetails = () => {
     setSelectedMovieForDetails(null);
+    if (typeof window !== 'undefined' && extractMovieSlugOrIdFromPath(window.location.pathname)) {
+      handledDeepLinkRef.current = null;
+      window.history.pushState({}, '', '/');
+    }
   };
 
   const openShowDetails = (show: TVShow) => {

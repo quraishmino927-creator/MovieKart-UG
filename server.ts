@@ -1412,6 +1412,262 @@ async function startServer() {
     }
   });
 
+  // Dynamic WhatsApp / social crawler OpenGraph preview handler for /movie/*
+  // Normal visitors pass straight through to the Vite / static SPA.
+  const SOCIAL_BOT_UA_REGEX =
+    /whatsapp|facebookexternalhit|facebookcatalog|facebot|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|pinterest|skypeuripreview|vkshare|embedly|quora link preview|applebot|bingbot|googlebot|duckduckbot/i;
+  const FIRESTORE_MOVIES_BASE =
+    'https://firestore.googleapis.com/v1/projects/moviekart-ug/databases/(default)/documents/movies';
+  const DEFAULT_SITE_ORIGIN = 'https://moviekartug.netlify.app';
+  const DEFAULT_LOGO_PATH = '/assets/aistudio/mino2_5d86aea4.jpg';
+  const HOMEPAGE_OG_TITLE = 'MovieKart - Watch Translated Movies';
+  const HOMEPAGE_OG_DESC =
+    'Stream trending blockbusters, African cinema, and VJ translated movies on MovieKart with fast playback and curated collections.';
+
+  const escapeOgHtml = (input: string): string =>
+    String(input || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const slugifyForOg = (value: string): string =>
+    String(value || '')
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80);
+
+  const buildRequestOrigin = (req: Request): string => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    if (!host) return DEFAULT_SITE_ORIGIN;
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+    const proto = isLocal ? (forwardedProto || req.protocol || 'http') : 'https';
+    return `${proto}://${host}`;
+  };
+
+  const toAbsoluteOgPoster = (rawPoster: string, origin: string): string => {
+    const httpsBase = /^http:\/\/(localhost|127\.0\.0\.1)/i.test(origin)
+      ? origin
+      : origin.replace(/^http:\/\//i, 'https://');
+    const fallback = `${httpsBase}${DEFAULT_LOGO_PATH}`;
+    const trimmed = (rawPoster || '').trim();
+    if (!trimmed) return fallback;
+    if (trimmed.startsWith('https://')) return trimmed;
+    if (trimmed.startsWith('http://')) return trimmed.replace(/^http:\/\//i, 'https://');
+    if (trimmed.startsWith('//')) return `https:${trimmed}`;
+    if (trimmed.startsWith('/')) return `${httpsBase}${trimmed}`;
+    return `${httpsBase}/${trimmed.replace(/^\/+/, '')}`;
+  };
+
+  const renderOgHtmlPage = (params: {
+    type: 'video.movie' | 'website';
+    title: string;
+    description: string;
+    image: string;
+    url: string;
+  }): string => {
+    const t = escapeOgHtml(params.title);
+    const d = escapeOgHtml(params.description);
+    const img = escapeOgHtml(params.image);
+    const u = escapeOgHtml(params.url);
+    const ty = escapeOgHtml(params.type);
+    return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${t}</title>
+    <meta name="description" content="${d}" />
+    <meta property="og:type" content="${ty}" />
+    <meta property="og:site_name" content="MovieKart" />
+    <meta property="og:title" content="${t}" />
+    <meta property="og:description" content="${d}" />
+    <meta property="og:image" content="${img}" />
+    <meta property="og:image:secure_url" content="${img}" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:url" content="${u}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${t}" />
+    <meta name="twitter:description" content="${d}" />
+    <meta name="twitter:image" content="${img}" />
+    <link rel="canonical" href="${u}" />
+  </head>
+  <body style="background:#070709;color:#fff;font-family:sans-serif;padding:24px;">
+    <h1>${t}</h1>
+    <p>${d}</p>
+    <p><a href="${u}" style="color:#E50914;">Open on MovieKart</a></p>
+  </body>
+</html>`;
+  };
+
+  type FsFieldVal = {
+    stringValue?: string;
+    integerValue?: string;
+    doubleValue?: number;
+    arrayValue?: { values?: FsFieldVal[] };
+    mapValue?: { fields?: Record<string, FsFieldVal> };
+  };
+  type FsMovieDoc = { name?: string; fields?: Record<string, FsFieldVal> };
+
+  const readFsStr = (fields: Record<string, FsFieldVal>, key: string): string => {
+    const val = fields[key];
+    if (!val) return '';
+    if (typeof val.stringValue === 'string') return val.stringValue.trim();
+    if (typeof val.integerValue === 'string') return val.integerValue.trim();
+    if (typeof val.doubleValue === 'number') return String(val.doubleValue);
+    return '';
+  };
+
+  const fetchFsMovieById = async (docId: string): Promise<FsMovieDoc | null> => {
+    if (!docId || docId.includes('/')) return null;
+    const response = await fetch(`${FIRESTORE_MOVIES_BASE}/${encodeURIComponent(docId)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return null;
+    const json = (await response.json()) as FsMovieDoc;
+    return json && json.fields ? json : null;
+  };
+
+  const findFsMovieBySegment = async (segment: string): Promise<FsMovieDoc | null> => {
+    const exact = await fetchFsMovieById(segment);
+    if (exact) return exact;
+
+    const lastDash = segment.lastIndexOf('-');
+    if (lastDash > 0 && lastDash < segment.length - 1) {
+      const trailing = await fetchFsMovieById(segment.slice(lastDash + 1));
+      if (trailing) return trailing;
+    }
+
+    const segmentLower = segment.toLowerCase();
+    let pageToken = '';
+    for (let page = 0; page < 5; page++) {
+      const listUrl = new URL(FIRESTORE_MOVIES_BASE);
+      listUrl.searchParams.set('pageSize', '200');
+      if (pageToken) listUrl.searchParams.set('pageToken', pageToken);
+      const response = await fetch(listUrl.toString(), {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) break;
+      const payload = (await response.json()) as {
+        documents?: FsMovieDoc[];
+        nextPageToken?: string;
+      };
+      for (const doc of payload.documents || []) {
+        const docId = (doc.name || '').split('/').pop() || '';
+        const fields = doc.fields || {};
+        const customSlug = readFsStr(fields, 'slug').toLowerCase();
+        const titleSlug = slugifyForOg(readFsStr(fields, 'title'));
+        if (
+          docId === segment ||
+          (docId && segmentLower.endsWith(`-${docId.toLowerCase()}`)) ||
+          (customSlug && customSlug === segmentLower) ||
+          (titleSlug && titleSlug === segmentLower)
+        ) {
+          return doc;
+        }
+      }
+      if (!payload.nextPageToken) break;
+      pageToken = payload.nextPageToken;
+    }
+    return null;
+  };
+
+  app.get('/movie/:slugOrId', async (req: Request, res: Response, next) => {
+    const ua = String(req.headers['user-agent'] || '');
+    if (!SOCIAL_BOT_UA_REGEX.test(ua)) {
+      return next();
+    }
+
+    const segment = String(req.params.slugOrId || '').trim();
+    const origin = buildRequestOrigin(req);
+    const fullUrl = `${origin}/movie/${encodeURIComponent(segment)}`;
+
+    try {
+      const doc = await findFsMovieBySegment(segment);
+      if (!doc || !doc.fields) {
+        res
+          .status(200)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .setHeader('Cache-Control', 'public, max-age=300')
+          .send(
+            renderOgHtmlPage({
+              type: 'website',
+              title: HOMEPAGE_OG_TITLE,
+              description: HOMEPAGE_OG_DESC,
+              image: toAbsoluteOgPoster('', origin),
+              url: fullUrl,
+            })
+          );
+        return;
+      }
+
+      const fields = doc.fields;
+      const movieTitle = readFsStr(fields, 'title') || 'Movie';
+      const year = readFsStr(fields, 'year');
+      let vjName = readFsStr(fields, 'vjName');
+      if (!vjName) {
+        const tracks = fields.vjTracks?.arrayValue?.values || [];
+        for (const t of tracks) {
+          const candidate = t?.mapValue?.fields?.name?.stringValue?.trim();
+          if (candidate) {
+            vjName = candidate;
+            break;
+          }
+        }
+      }
+      const ogTitle = `Watch ${movieTitle}${year ? ` (${year})` : ''}${
+        vjName ? ` Translated by ${vjName}` : ''
+      } on MovieKart`;
+      const rawDesc = (readFsStr(fields, 'description') || readFsStr(fields, 'synopsis'))
+        .replace(/\s+/g, ' ')
+        .trim();
+      const ogDescription = rawDesc
+        ? rawDesc.length > 150
+          ? `${rawDesc.slice(0, 147).trimEnd()}...`
+          : rawDesc
+        : `Watch ${movieTitle} on MovieKart.`;
+      const rawPoster =
+        readFsStr(fields, 'poster') ||
+        readFsStr(fields, 'posterUrl') ||
+        readFsStr(fields, 'backdropUrl');
+      const ogImage = toAbsoluteOgPoster(rawPoster, origin);
+
+      res
+        .status(200)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .setHeader('Cache-Control', 'public, max-age=300')
+        .send(
+          renderOgHtmlPage({
+            type: 'video.movie',
+            title: ogTitle,
+            description: ogDescription,
+            image: ogImage,
+            url: fullUrl,
+          })
+        );
+    } catch {
+      res
+        .status(200)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .setHeader('Cache-Control', 'no-cache')
+        .send(
+          renderOgHtmlPage({
+            type: 'website',
+            title: HOMEPAGE_OG_TITLE,
+            description: HOMEPAGE_OG_DESC,
+            image: toAbsoluteOgPoster('', origin),
+            url: fullUrl,
+          })
+        );
+    }
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

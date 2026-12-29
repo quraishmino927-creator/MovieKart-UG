@@ -5,4 +5,7 @@
 
 [functions]
   node_bundler = "esbuild"
-  
+
+[[edge_functions]]
+  function = "movie-og"
+  path = "/movie/*"
