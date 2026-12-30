@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { MUSIC_CATEGORIES, MusicCategoryFilter, MusicVideo } from '../types';
 import { Search, Play, Eye, Clock, Music, X, Loader2, Heart } from 'lucide-react';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 const MusicVideoCard: React.FC<{ video: MusicVideo; onPlay: (video: MusicVideo) => void }> = ({
   video,
@@ -20,7 +21,7 @@ const MusicVideoCard: React.FC<{ video: MusicVideo; onPlay: (video: MusicVideo) 
       <div className="relative aspect-[16/10] sm:aspect-[4/3] w-full overflow-hidden bg-[#181822]">
         {video.thumbnailUrl && !imgError ? (
           <img
-            src={video.thumbnailUrl}
+            src={toGoogleDriveThumbnailUrl(video.thumbnailUrl)}
             alt={`${video.title} - ${video.artist}`}
             onError={() => setImgError(true)}
             referrerPolicy="no-referrer"

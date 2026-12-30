@@ -10,7 +10,7 @@ import {
   ResolvedYouTubeStream,
 } from '../lib/liveChannels';
 import { Radio, Play, Eye, X, ExternalLink, Tv, Loader2, Film } from 'lucide-react';
-import { toIframePlayerUrl } from '../lib/offlineDownloads';
+import { toGoogleDriveThumbnailUrl, toIframePlayerUrl } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 
 const ChannelLogo: React.FC<{ channel: LiveTVChannel; className?: string }> = ({
@@ -34,7 +34,7 @@ const ChannelLogo: React.FC<{ channel: LiveTVChannel; className?: string }> = ({
 
   return (
     <img
-      src={channel.logoUrl}
+      src={toGoogleDriveThumbnailUrl(channel.logoUrl)}
       alt={`${channel.name} logo`}
       referrerPolicy="no-referrer"
       onError={() => setImgError(true)}

@@ -1,3 +1,5 @@
+import { toGoogleDriveThumbnailUrl } from './offlineDownloads';
+
 export const DEFAULT_SITE_ORIGIN = 'https://moviekartug.netlify.app';
 export const DEFAULT_OG_IMAGE_PATH = '/assets/aistudio/mino2_5d86aea4.jpg';
 export const HOMEPAGE_OG_TITLE = 'MovieKart - Watch Translated Movies';
@@ -155,11 +157,12 @@ export function formatMovieShareDescription(movie: ShareableMovie): string {
 
 /**
  * Ensures poster / OG image URL is always an absolute https:// URL (falling back to MovieKart logo).
+ * Google Drive sharing links are converted to https://drive.google.com/thumbnail?id=FILE_ID&sz=w1000.
  */
 export function resolveAbsoluteOgImageUrl(rawPoster: string | undefined, origin?: string): string {
   const baseOrigin = normalizeHttpsOrigin(origin || DEFAULT_SITE_ORIGIN);
   const fallback = `${baseOrigin}${DEFAULT_OG_IMAGE_PATH}`;
-  const trimmed = (rawPoster || '').trim();
+  const trimmed = toGoogleDriveThumbnailUrl(rawPoster);
   if (!trimmed) return fallback;
   if (trimmed.startsWith('https://')) return trimmed;
   if (trimmed.startsWith('http://')) {

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { TVShowCard } from './TVShowCard';
 import { ContinueWatchingRow } from './ContinueWatchingRow';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 import {
   ENGLISH_TV_GENRE_ROWS,
   NAMED_VJS,
@@ -230,7 +231,7 @@ export const TVShowsSection: React.FC = () => {
             <div className="absolute inset-0 transition-opacity duration-700 ease-in-out">
               <img
                 key={currentHero.id}
-                src={currentHero.backdropUrl || currentHero.posterUrl}
+                src={toGoogleDriveThumbnailUrl(currentHero.backdropUrl || currentHero.posterUrl)}
                 alt={currentHero.title}
                 className="w-full h-full object-cover object-top filter brightness-[0.7] transform scale-105 transition-transform duration-1000 ease-out"
                 referrerPolicy="no-referrer"

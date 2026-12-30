@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Movie } from '../types';
 import { useMovieContext } from '../context/MovieContext';
 import { Play, Star, Plus, Check, Download, CheckCircle2, Loader2, Volume2, Info, Eye } from 'lucide-react';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 interface MovieCardProps {
   movie: Movie;
@@ -41,7 +42,7 @@ export const MovieCard: React.FC<MovieCardProps> = ({ movie }) => {
       >
         {!imgError ? (
           <img
-            src={movie.posterUrl}
+            src={toGoogleDriveThumbnailUrl(movie.posterUrl)}
             alt={movie.title}
             onError={() => setImgError(true)}
             referrerPolicy="no-referrer"

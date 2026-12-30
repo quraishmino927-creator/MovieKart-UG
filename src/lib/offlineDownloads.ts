@@ -149,13 +149,41 @@ export function extractGoogleDriveFileId(rawUrl: string): string | null {
     return null;
   }
 
-  const pathMatch = trimmed.match(/\/file\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,120})/i);
-  if (pathMatch?.[1]) return pathMatch[1];
+  const pathMatch = trimmed.match(/\/(?:file|folders)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,120})/i);
+  if (pathMatch?.[1] && !lower.includes('/folders/')) return pathMatch[1];
+
+  const shortPathMatch = trimmed.match(/\/d\/([A-Za-z0-9_-]{10,120})/i);
+  if (shortPathMatch?.[1]) return shortPathMatch[1];
 
   const queryMatch = trimmed.match(/[?&]id=([A-Za-z0-9_-]{10,120})/i);
   if (queryMatch?.[1]) return queryMatch[1];
 
   return null;
+}
+
+/**
+ * Converts any Google Drive sharing/view/preview/open/uc/thumbnail URL into a direct displayable image URL:
+ * https://drive.google.com/thumbnail?id=FILE_ID&sz=w1000
+ * Non-Drive URLs are returned unchanged.
+ */
+export function toGoogleDriveThumbnailUrl(rawUrl?: string | null): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('lh3.googleusercontent.com/d/')) {
+    const lhMatch = trimmed.match(/lh3\.googleusercontent\.com\/d\/([A-Za-z0-9_-]{10,120})/i);
+    if (lhMatch?.[1]) {
+      return `https://drive.google.com/thumbnail?id=${encodeURIComponent(lhMatch[1])}&sz=w1000`;
+    }
+  }
+
+  const fileId = extractGoogleDriveFileId(trimmed);
+  if (fileId) {
+    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1000`;
+  }
+
+  return trimmed;
 }
 
 export function buildNetlifyDriveDownloadUrl(fileId: string, filename?: string): string {

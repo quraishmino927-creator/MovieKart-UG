@@ -30,7 +30,8 @@ import {
   getOfflineVideoRecord,
   isHttpMixedContentUrl,
   toDirectPlayableVideoUrl,
-  toGoogleDrivePreviewEmbedUrl
+  toGoogleDrivePreviewEmbedUrl,
+  toGoogleDriveThumbnailUrl
 } from '../lib/offlineDownloads';
 import { VoucherUnlockPanel } from './SubscriptionLockedModal';
 import { CustomVideoPlayer } from './CustomVideoPlayer';
@@ -713,7 +714,7 @@ export const VideoPlayerModal: React.FC = () => {
               /* All other hosts & offline downloads: MovieKart's own Plyr HTML5 video player */
               <CustomVideoPlayer
                 src={directHtml5VideoSrc}
-                poster={item.backdropUrl || item.posterUrl}
+                poster={toGoogleDriveThumbnailUrl(item.backdropUrl || item.posterUrl)}
                 title={item.title}
                 startTime={item.startTime && item.startTime > 0 ? item.startTime : 0}
                 autoPlay={Boolean(item.offlineOnly)}
@@ -1028,7 +1029,7 @@ export const VideoPlayerModal: React.FC = () => {
                       className="w-full flex items-center gap-3 p-2 rounded-xl bg-[#121219] hover:bg-[#1a1a25] border border-white/5 hover:border-white/20 text-left cursor-pointer"
                     >
                       <img
-                        src={song.thumbnailUrl}
+                        src={toGoogleDriveThumbnailUrl(song.thumbnailUrl)}
                         alt={song.title}
                         referrerPolicy="no-referrer"
                         className="w-24 aspect-video rounded-lg object-cover bg-[#181822] shrink-0"
@@ -1054,7 +1055,7 @@ export const VideoPlayerModal: React.FC = () => {
             <div className="flex items-start gap-3.5 sm:gap-5">
               {item.posterUrl && (
                 <img
-                  src={item.posterUrl}
+                  src={toGoogleDriveThumbnailUrl(item.posterUrl)}
                   alt={item.title}
                   referrerPolicy="no-referrer"
                   className="w-24 sm:w-28 aspect-[2/3] rounded-xl object-cover bg-[#14141d] border border-white/10 shadow-lg shrink-0"
@@ -1118,7 +1119,7 @@ export const VideoPlayerModal: React.FC = () => {
                   className="w-full flex items-center gap-3 p-2.5 rounded-2xl bg-[#121219] hover:bg-[#1a1a25] border border-white/10 hover:border-[#E50914]/50 text-left cursor-pointer"
                 >
                   <img
-                    src={nextEpisodeInfo.episode.thumbnailUrl || nextEpisodeInfo.show.posterUrl}
+                    src={toGoogleDriveThumbnailUrl(nextEpisodeInfo.episode.thumbnailUrl || nextEpisodeInfo.show.posterUrl)}
                     alt={nextEpisodeInfo.episode.title}
                     referrerPolicy="no-referrer"
                     className="w-28 sm:w-36 aspect-video rounded-xl object-cover bg-black shrink-0"
@@ -1155,7 +1156,7 @@ export const VideoPlayerModal: React.FC = () => {
                     >
                       <div className="relative aspect-[2/3] bg-black overflow-hidden">
                         <img
-                          src={rel.posterUrl}
+                          src={toGoogleDriveThumbnailUrl(rel.posterUrl)}
                           alt={rel.title}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform"

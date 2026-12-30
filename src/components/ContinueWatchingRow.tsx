@@ -14,6 +14,7 @@ import {
   Film,
   Volume2
 } from 'lucide-react';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 export const ContinueWatchingRow: React.FC = () => {
   const {
@@ -126,7 +127,7 @@ export const ContinueWatchingRow: React.FC = () => {
               {/* Thumbnail Container (16:9 ratio) */}
               <div className="relative aspect-video w-full overflow-hidden bg-black">
                 <img
-                  src={item.backdropUrl || item.thumbnailUrl}
+                  src={toGoogleDriveThumbnailUrl(item.backdropUrl || item.thumbnailUrl)}
                   alt={item.title}
                   className="w-full h-full object-cover filter brightness-[0.75] group-hover:brightness-[0.9] group-hover:scale-105 transition-all duration-500"
                   referrerPolicy="no-referrer"

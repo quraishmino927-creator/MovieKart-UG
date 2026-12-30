@@ -5,6 +5,7 @@ import { AuthScreen } from './AuthScreen';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SubscriptionLockedModal } from './SubscriptionLockedModal';
 import { auth, db, uploadFileToStorage } from '../lib/firebase';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 import {
   TRIAL_DURATION_DAYS,
   PAID_CYCLE_DAYS,
@@ -654,8 +655,9 @@ export const ProfileView: React.FC = () => {
                   className="relative aspect-[2/3] bg-black cursor-pointer overflow-hidden"
                 >
                   <img
-                    src={movie.posterUrl}
+                    src={toGoogleDriveThumbnailUrl(movie.posterUrl)}
                     alt={movie.title}
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
@@ -701,8 +703,9 @@ export const ProfileView: React.FC = () => {
                   className="relative aspect-[2/3] bg-black cursor-pointer overflow-hidden"
                 >
                   <img
-                    src={show.posterUrl}
+                    src={toGoogleDriveThumbnailUrl(show.posterUrl)}
                     alt={show.title}
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
@@ -796,8 +799,9 @@ export const ProfileView: React.FC = () => {
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <img
-                      src={item.posterUrl || '/pwa-192x192.png'}
+                      src={toGoogleDriveThumbnailUrl(item.posterUrl) || '/pwa-192x192.png'}
                       alt={item.title}
+                      referrerPolicy="no-referrer"
                       className="w-14 h-20 rounded-xl object-cover bg-black shrink-0"
                     />
                     <div className="min-w-0">

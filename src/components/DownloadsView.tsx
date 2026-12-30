@@ -4,7 +4,8 @@ import {
   formatBytes,
   formatGigabytes,
   formatMegabytes,
-  requestPersistentStorage
+  requestPersistentStorage,
+  toGoogleDriveThumbnailUrl
 } from '../lib/offlineDownloads';
 import {
   DownloadCloud,
@@ -308,8 +309,9 @@ export const DownloadsView: React.FC = () => {
                   }`}
                 >
                   <img
-                    src={item.posterUrl}
+                    src={toGoogleDriveThumbnailUrl(item.posterUrl)}
                     alt={item.movieTitle}
+                    referrerPolicy="no-referrer"
                     className="w-16 h-22 object-cover rounded-xl shrink-0 bg-black"
                   />
                   <div className="flex-1 min-w-0">
@@ -425,8 +427,9 @@ export const DownloadsView: React.FC = () => {
                 >
                   <div className="relative w-20 h-28 shrink-0 rounded-xl overflow-hidden bg-black/40">
                     <img
-                      src={item.posterUrl}
+                      src={toGoogleDriveThumbnailUrl(item.posterUrl)}
                       alt={item.movieTitle}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                     />
                     <div

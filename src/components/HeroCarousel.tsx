@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { Play, Plus, Check, Info, Star, ChevronLeft, ChevronRight, Volume2, ShieldAlert, Eye } from 'lucide-react';
 import { Movie } from '../types';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 export const HeroCarousel: React.FC = () => {
   const { movies, playMovie, playTrailer, toggleWatchlist, isInWatchlist, openMovieDetails, offlineMode, downloads } = useMovieContext();
@@ -118,7 +119,7 @@ export const HeroCarousel: React.FC = () => {
         <div className="absolute inset-0 transition-opacity duration-700 ease-in-out">
           <img
             key={currentMovie.id}
-            src={currentMovie.backdropUrl || currentMovie.posterUrl}
+            src={toGoogleDriveThumbnailUrl(currentMovie.backdropUrl || currentMovie.posterUrl)}
             alt={currentMovie.title}
             className="w-full h-full object-cover object-top filter brightness-[0.7] transform scale-105 transition-transform duration-1000 ease-out"
             referrerPolicy="no-referrer"

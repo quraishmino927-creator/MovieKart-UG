@@ -6,6 +6,7 @@ import {
   formatStartsInCountdown,
   formatPremiereDateTime,
 } from '../lib/premieres';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 import {
   Bell,
   BellRing,
@@ -55,7 +56,7 @@ const PremiereCard: React.FC<PremiereCardProps> = ({
       >
         {premiere.posterUrl && !imgError ? (
           <img
-            src={premiere.posterUrl}
+            src={toGoogleDriveThumbnailUrl(premiere.posterUrl)}
             alt={premiere.title}
             onError={() => setImgError(true)}
             referrerPolicy="no-referrer"
@@ -384,7 +385,7 @@ export const PremieresSection: React.FC = () => {
                   {(featuredEntry.premiere.backdropUrl || featuredEntry.premiere.posterUrl) &&
                   !heroImgError ? (
                     <img
-                      src={featuredEntry.premiere.backdropUrl || featuredEntry.premiere.posterUrl}
+                      src={toGoogleDriveThumbnailUrl(featuredEntry.premiere.backdropUrl || featuredEntry.premiere.posterUrl)}
                       alt={featuredEntry.premiere.title}
                       onError={() => setHeroImgError(true)}
                       referrerPolicy="no-referrer"

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { uploadFileToStorage } from '../lib/firebase';
-import { detectVideoHost } from '../lib/offlineDownloads';
+import { detectVideoHost, toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 import {
   checkLocalVideoFileFastStart,
   checkRemoteMp4FastStart,
@@ -2729,8 +2729,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                         <tr key={m.id} className="hover:bg-white/5 transition-colors">
                           <td className="py-3 px-4 flex items-center gap-3">
                             <img
-                              src={m.posterUrl}
+                              src={toGoogleDriveThumbnailUrl(m.posterUrl)}
                               alt={m.title}
+                              referrerPolicy="no-referrer"
                               className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                             />
                             <div>
@@ -2818,8 +2819,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                           <tr key={s.id} className="hover:bg-white/5 transition-colors">
                             <td className="py-3 px-4 flex items-center gap-3">
                               <img
-                                src={s.poster || s.posterUrl}
+                                src={toGoogleDriveThumbnailUrl(s.poster || s.posterUrl)}
                                 alt={s.title}
+                                referrerPolicy="no-referrer"
                                 className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                               />
                               <div>
@@ -2908,7 +2910,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                         <tr key={ch.id} className="hover:bg-white/5 transition-colors">
                           <td className="py-3 px-4 flex items-center gap-3">
                             <img
-                              src={ch.logoUrl || '/pwa-192x192.png'}
+                              src={toGoogleDriveThumbnailUrl(ch.logoUrl) || '/pwa-192x192.png'}
                               alt={ch.name}
                               referrerPolicy="no-referrer"
                               className="w-12 h-8 rounded-lg object-cover shrink-0 bg-black"
@@ -2983,7 +2985,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                         <tr key={mv.id} className="hover:bg-white/5 transition-colors">
                           <td className="py-3 px-4 flex items-center gap-3">
                             <img
-                              src={mv.thumbnailUrl || '/pwa-192x192.png'}
+                              src={toGoogleDriveThumbnailUrl(mv.thumbnailUrl) || '/pwa-192x192.png'}
                               alt={mv.title}
                               referrerPolicy="no-referrer"
                               className="w-12 h-8 rounded-lg object-cover shrink-0 bg-black"
@@ -3257,8 +3259,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     <tr key={m.id} className="hover:bg-white/5 transition-colors">
                       <td className="py-3 px-4 flex items-center gap-3">
                         <img
-                          src={m.posterUrl}
+                          src={toGoogleDriveThumbnailUrl(m.posterUrl)}
                           alt={m.title}
+                          referrerPolicy="no-referrer"
                           className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                         />
                         <div>
@@ -3397,8 +3400,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       <tr key={s.id} className="hover:bg-white/5 transition-colors">
                         <td className="py-3 px-4 flex items-center gap-3">
                           <img
-                            src={s.poster || s.posterUrl}
+                            src={toGoogleDriveThumbnailUrl(s.poster || s.posterUrl)}
                             alt={s.title}
+                            referrerPolicy="no-referrer"
                             className="w-10 h-14 rounded-lg object-cover shrink-0 bg-black"
                           />
                           <div>
@@ -3523,7 +3527,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     <tr key={ch.id} className="hover:bg-white/5 transition-colors">
                       <td className="py-3 px-4 flex items-center gap-3">
                         <img
-                          src={ch.logoUrl || '/pwa-192x192.png'}
+                          src={toGoogleDriveThumbnailUrl(ch.logoUrl) || '/pwa-192x192.png'}
                           alt={ch.name}
                           referrerPolicy="no-referrer"
                           className="w-14 h-10 rounded-lg object-cover shrink-0 bg-black border border-white/10"
@@ -3654,7 +3658,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                     <tr key={mv.id} className="hover:bg-white/5 transition-colors">
                       <td className="py-3 px-4 flex items-center gap-3">
                         <img
-                          src={mv.thumbnailUrl || '/pwa-192x192.png'}
+                          src={toGoogleDriveThumbnailUrl(mv.thumbnailUrl) || '/pwa-192x192.png'}
                           alt={mv.title}
                           referrerPolicy="no-referrer"
                           className="w-14 h-9 rounded-lg object-cover shrink-0 bg-black"
@@ -3775,7 +3779,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                       <tr key={premiere.id} className="hover:bg-white/5 transition-colors">
                         <td className="py-3 px-4 flex items-center gap-3">
                           <img
-                            src={premiere.posterUrl || '/pwa-192x192.png'}
+                            src={toGoogleDriveThumbnailUrl(premiere.posterUrl) || '/pwa-192x192.png'}
                             alt={premiere.title}
                             referrerPolicy="no-referrer"
                             className="w-14 h-9 rounded-lg object-cover shrink-0 bg-black"
@@ -4810,7 +4814,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                   <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
                     {musicForm.thumbnailUrl && (
                       <img
-                        src={musicForm.thumbnailUrl}
+                        src={toGoogleDriveThumbnailUrl(musicForm.thumbnailUrl)}
                         alt="Music thumbnail preview"
                         referrerPolicy="no-referrer"
                         className="w-20 h-14 rounded-lg object-cover border border-white/10 shrink-0 bg-black"
@@ -5423,8 +5427,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 <div className="flex items-center gap-3">
                   {movieForm.posterUrl && (
                     <img
-                      src={movieForm.posterUrl}
+                      src={toGoogleDriveThumbnailUrl(movieForm.posterUrl)}
                       alt="Poster preview"
+                      referrerPolicy="no-referrer"
                       className="w-10 h-14 rounded-lg object-cover border border-white/10 shrink-0"
                     />
                   )}
@@ -6461,7 +6466,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ portalMode = 'ad
                 <div className="flex items-center gap-3">
                   {liveForm.logoUrl && (
                     <img
-                      src={liveForm.logoUrl}
+                      src={toGoogleDriveThumbnailUrl(liveForm.logoUrl)}
                       alt="Logo preview"
                       referrerPolicy="no-referrer"
                       className="w-16 h-10 rounded-lg object-cover border border-white/10 shrink-0 bg-black"

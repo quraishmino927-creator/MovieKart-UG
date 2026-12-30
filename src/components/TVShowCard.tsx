@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { TVShow } from '../types';
 import { useMovieContext } from '../context/MovieContext';
 import { Play, Star, Plus, Check, Layers, Volume2, Eye } from 'lucide-react';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 interface TVShowCardProps {
   show: TVShow;
@@ -31,7 +32,7 @@ export const TVShowCard: React.FC<TVShowCardProps> = ({ show }) => {
       >
         {!imgError ? (
           <img
-            src={show.posterUrl}
+            src={toGoogleDriveThumbnailUrl(show.posterUrl)}
             alt={show.title}
             onError={() => setImgError(true)}
             referrerPolicy="no-referrer"

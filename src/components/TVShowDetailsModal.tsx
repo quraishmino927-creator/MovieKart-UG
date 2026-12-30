@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Episode } from '../types';
 import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 function formatViewCount(views?: number): string {
   const n = Math.max(0, Math.floor(views || 0));
@@ -201,7 +202,7 @@ export const TVShowDetailsModal: React.FC = () => {
         {/* Hero Backdrop Header */}
         <div className="relative h-64 sm:h-80 w-full overflow-hidden bg-black">
           <img
-            src={show.backdropUrl || show.posterUrl}
+            src={toGoogleDriveThumbnailUrl(show.backdropUrl || show.posterUrl)}
             alt={show.title}
             className="w-full h-full object-cover filter brightness-[0.6]"
             referrerPolicy="no-referrer"
@@ -555,8 +556,9 @@ export const TVShowDetailsModal: React.FC = () => {
 
                     <div className="relative aspect-video w-full sm:w-44 shrink-0 rounded-xl overflow-hidden bg-black/40">
                       <img
-                        src={ep.thumbnailUrl}
+                        src={toGoogleDriveThumbnailUrl(ep.thumbnailUrl)}
                         alt={ep.title}
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
                       />

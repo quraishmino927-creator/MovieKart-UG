@@ -33,7 +33,8 @@ import {
   clearAllOfflineVideoBlobs,
   downloadVideoWithProgress,
   requestPersistentStorage,
-  formatMegabytes
+  formatMegabytes,
+  toGoogleDriveThumbnailUrl
 } from '../lib/offlineDownloads';
 import {
   User,
@@ -1087,10 +1088,11 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             (typeof data.description === 'string' && data.description) ||
             (typeof data.synopsis === 'string' && data.synopsis) ||
             '';
-          const posterUrl =
+          const posterUrl = toGoogleDriveThumbnailUrl(
             (typeof data.poster === 'string' && data.poster) ||
-            (typeof data.posterUrl === 'string' && data.posterUrl) ||
-            '';
+              (typeof data.posterUrl === 'string' && data.posterUrl) ||
+              ''
+          );
           const rawQualities =
             data.qualities && typeof data.qualities === 'object' && !Array.isArray(data.qualities)
               ? (data.qualities as Record<string, unknown>)
@@ -1183,8 +1185,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             quality: (typeof data.quality === 'string' ? data.quality : '1080p FHD') as Movie['quality'],
             poster: posterUrl,
             posterUrl,
-            backdropUrl:
-              (typeof data.backdropUrl === 'string' && data.backdropUrl) || posterUrl,
+            backdropUrl: toGoogleDriveThumbnailUrl(
+              (typeof data.backdropUrl === 'string' && data.backdropUrl) || posterUrl
+            ),
             description: descriptionText,
             synopsis: descriptionText,
             director: typeof data.director === 'string' ? data.director : '',
@@ -1290,10 +1293,11 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             typeof data.viewsCount === 'number' && Number.isFinite(data.viewsCount) && data.viewsCount > 0
               ? Math.floor(data.viewsCount)
               : 0;
-          const showPoster =
+          const showPoster = toGoogleDriveThumbnailUrl(
             (typeof data.poster === 'string' && data.poster) ||
-            (typeof data.posterUrl === 'string' && data.posterUrl) ||
-            '';
+              (typeof data.posterUrl === 'string' && data.posterUrl) ||
+              ''
+          );
           const showDesc =
             (typeof data.description === 'string' && data.description) ||
             (typeof data.synopsis === 'string' && data.synopsis) ||
@@ -1313,8 +1317,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             quality: (typeof data.quality === 'string' ? data.quality : '1080p FHD') as TVShow['quality'],
             poster: showPoster,
             posterUrl: showPoster,
-            backdropUrl:
-              (typeof data.backdropUrl === 'string' && data.backdropUrl) || showPoster,
+            backdropUrl: toGoogleDriveThumbnailUrl(
+              (typeof data.backdropUrl === 'string' && data.backdropUrl) || showPoster
+            ),
             description: showDesc,
             synopsis: showDesc,
             creator: typeof data.creator === 'string' ? data.creator : 'MovieKart UG',
@@ -1397,7 +1402,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                               episodeNumber: normalizedEpNum,
                               ...(manualEpNum !== undefined ? { manualEpisodeNumber: manualEpNum } : {}),
                               ...(sourceFilename ? { sourceFilename } : {}),
-                              thumbnailUrl: ep.thumbnailUrl || showPoster,
+                              thumbnailUrl: toGoogleDriveThumbnailUrl(ep.thumbnailUrl || showPoster),
                               videoUrl: epVideoUrl,
                               qualities: {
                                 '480p': resolved480 || '',
@@ -1469,7 +1474,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                       return {
                         ...ep,
                         id: ep.id || `ep_${show.id}_s${sNum}_${ep.episodeNumber || idx + 1}`,
-                        thumbnailUrl: ep.thumbnailUrl || show.posterUrl,
+                        thumbnailUrl: toGoogleDriveThumbnailUrl(ep.thumbnailUrl || show.posterUrl),
                         videoUrl: vUrl,
                         qualities: {
                           '480p': resolved480 || '',
@@ -1554,7 +1559,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           const merged: LiveTVChannel = {
             id: docSnap.id,
             name: typeof data.name === 'string' && data.name ? data.name : fallback?.name || 'Live Channel',
-            logoUrl: typeof data.logoUrl === 'string' && data.logoUrl ? data.logoUrl : fallback?.logoUrl || '',
+            logoUrl: toGoogleDriveThumbnailUrl(
+              typeof data.logoUrl === 'string' && data.logoUrl ? data.logoUrl : fallback?.logoUrl || ''
+            ),
             youtubeLiveUrl:
               typeof data.youtubeLiveUrl === 'string' &&
               data.youtubeLiveUrl &&
@@ -1623,7 +1630,9 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             id: docSnap.id,
             title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Untitled Song',
             artist: typeof data.artist === 'string' && data.artist.trim() ? data.artist.trim() : 'Unknown Artist',
-            thumbnailUrl: typeof data.thumbnailUrl === 'string' ? data.thumbnailUrl : '',
+            thumbnailUrl: toGoogleDriveThumbnailUrl(
+              typeof data.thumbnailUrl === 'string' ? data.thumbnailUrl : ''
+            ),
             videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl : '',
             link480p:
               (typeof data['480pLink'] === 'string' && data['480pLink'].trim()) ||
@@ -1695,8 +1704,8 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             id: docSnap.id,
             title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Untitled Premiere',
             description: typeof data.description === 'string' ? data.description.trim() : '',
-            posterUrl: typeof data.posterUrl === 'string' ? data.posterUrl.trim() : '',
-            backdropUrl: typeof data.backdropUrl === 'string' ? data.backdropUrl.trim() : '',
+            posterUrl: toGoogleDriveThumbnailUrl(typeof data.posterUrl === 'string' ? data.posterUrl : ''),
+            backdropUrl: toGoogleDriveThumbnailUrl(typeof data.backdropUrl === 'string' ? data.backdropUrl : ''),
             videoUrl: typeof data.videoUrl === 'string' ? data.videoUrl.trim() : '',
             link480p:
               (typeof data['480pLink'] === 'string' && data['480pLink'].trim()) ||

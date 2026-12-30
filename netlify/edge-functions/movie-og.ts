@@ -52,10 +52,39 @@ function getHttpsOrigin(requestUrl: URL): string {
   return `https://${host || new URL(DEFAULT_SITE_ORIGIN).host}`;
 }
 
+function extractDriveFileId(rawUrl: string): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('lh3.googleusercontent.com/d/')) {
+    const lh = trimmed.match(/lh3\.googleusercontent\.com\/d\/([A-Za-z0-9_-]{10,120})/i);
+    if (lh?.[1]) return lh[1];
+  }
+  if (
+    !lower.includes('drive.google.com') &&
+    !lower.includes('drive.usercontent.google.com') &&
+    !lower.includes('docs.google.com/file')
+  ) {
+    return null;
+  }
+  if (lower.includes('/folders/')) return null;
+  const pathMatch = trimmed.match(/\/file\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,120})/i);
+  if (pathMatch?.[1]) return pathMatch[1];
+  const shortMatch = trimmed.match(/\/d\/([A-Za-z0-9_-]{10,120})/i);
+  if (shortMatch?.[1]) return shortMatch[1];
+  const queryMatch = trimmed.match(/[?&]id=([A-Za-z0-9_-]{10,120})/i);
+  if (queryMatch?.[1]) return queryMatch[1];
+  return null;
+}
+
 function toAbsoluteHttpsPoster(rawPoster: string, origin: string): string {
   const fallback = `${origin}${DEFAULT_LOGO_PATH}`;
   const trimmed = (rawPoster || '').trim();
   if (!trimmed) return fallback;
+  const driveId = extractDriveFileId(trimmed);
+  if (driveId) {
+    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1000`;
+  }
   if (trimmed.startsWith('https://')) return trimmed;
   if (trimmed.startsWith('http://')) return trimmed.replace(/^http:\/\//i, 'https://');
   if (trimmed.startsWith('//')) return `https:${trimmed}`;

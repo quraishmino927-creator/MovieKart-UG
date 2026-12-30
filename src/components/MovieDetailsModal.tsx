@@ -22,6 +22,7 @@ import {
   formatMovieShareTitle,
   getMovieShareUrl,
 } from '../lib/movieShare';
+import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
 
 function formatViewCount(views?: number): string {
   const n = Math.max(0, Math.floor(views || 0));
@@ -146,7 +147,7 @@ export const MovieDetailsModal: React.FC = () => {
         {/* Hero Backdrop Header */}
         <div className="relative h-64 sm:h-80 w-full overflow-hidden bg-black">
           <img
-            src={movie.backdropUrl || movie.posterUrl}
+            src={toGoogleDriveThumbnailUrl(movie.backdropUrl || movie.posterUrl)}
             alt={movie.title}
             className="w-full h-full object-cover filter brightness-[0.65]"
             referrerPolicy="no-referrer"
@@ -547,8 +548,9 @@ export const MovieDetailsModal: React.FC = () => {
                     >
                       <div className="aspect-[2/3] w-full overflow-hidden bg-black/40">
                         <img
-                          src={rel.posterUrl}
+                          src={toGoogleDriveThumbnailUrl(rel.posterUrl)}
                           alt={rel.title}
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                         />
                       </div>
