@@ -41,6 +41,11 @@ import {
   NAMED_VJS,
   VJFilter,
 } from './types';
+import {
+  WHATSAPP_DISPLAY_NUMBER,
+  WHATSAPP_LOCAL_NUMBER,
+  WHATSAPP_URL,
+} from './lib/whatsapp';
 
 const normalizeLabel = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -148,16 +153,16 @@ const MainContent: React.FC = () => {
                 </p>
                 <p className="text-[11px] text-gray-500 mt-0.5">
                   All Premieres are 100% FREE · Help &amp; Support:{' '}
-                  <span className="text-[#25D366] font-semibold">+256 788 017 165</span>
+                  <span className="text-[#25D366] font-semibold">{WHATSAPP_DISPLAY_NUMBER}</span>
                 </p>
               </div>
               <a
-                href="https://wa.me/256788017165"
+                href={WHATSAPP_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs shadow-md transition-all active:scale-95"
               >
-                <span>WhatsApp Support: +256 788 017 165</span>
+                <span>WhatsApp Support: {WHATSAPP_DISPLAY_NUMBER}</span>
               </a>
             </div>
           </footer>
@@ -329,13 +334,13 @@ const MainContent: React.FC = () => {
                 <span>Enter Voucher Code</span>
               </button>
               <a
-                href="https://wa.me/256788017165"
+                href={WHATSAPP_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-[11px] sm:text-xs shadow transition-all active:scale-95"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
-                <span>WhatsApp: 0788017165</span>
+                <span>WhatsApp: {WHATSAPP_LOCAL_NUMBER}</span>
               </a>
             </div>
           </div>
@@ -574,17 +579,17 @@ const MainContent: React.FC = () => {
             </p>
             <p className="text-[11px] text-gray-500 mt-0.5">
               Watch movies & TV shows in Uganda and around the world · Help & Support:{' '}
-              <span className="text-[#25D366] font-semibold">+256 788 017 165</span>
+              <span className="text-[#25D366] font-semibold">{WHATSAPP_DISPLAY_NUMBER}</span>
             </p>
           </div>
 
           <a
-            href="https://wa.me/256788017165"
+            href={WHATSAPP_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs shadow-md transition-all active:scale-95"
           >
-            <span>WhatsApp Support: +256 788 017 165</span>
+            <span>WhatsApp Support: {WHATSAPP_DISPLAY_NUMBER}</span>
           </a>
         </div>
       </footer>

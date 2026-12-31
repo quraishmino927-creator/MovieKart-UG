@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useMovieContext } from '../context/MovieContext';
 import { SubscriptionLockedModal } from './SubscriptionLockedModal';
+import { WHATSAPP_DISPLAY_NUMBER, WHATSAPP_URL } from '../lib/whatsapp';
 import {
   Lock,
   Crown,
@@ -170,13 +171,13 @@ export const TrialExpiredPaywall: React.FC<TrialExpiredPaywallProps> = ({
           <div className="pt-3 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-gray-400">
             <span>Subscriptions are Locked for Now - Coming Soon. Contact Admin on WhatsApp for Access.</span>
             <a
-              href="https://wa.me/256788017165"
+              href={WHATSAPP_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs transition-all shrink-0"
             >
               <MessageCircle className="w-4 h-4" />
-              <span>WhatsApp: +256 788 017 165</span>
+              <span>WhatsApp: {WHATSAPP_DISPLAY_NUMBER}</span>
             </a>
           </div>
         </div>

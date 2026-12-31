@@ -36,6 +36,7 @@ import {
   formatMegabytes,
   toGoogleDriveThumbnailUrl
 } from '../lib/offlineDownloads';
+import { WHATSAPP_LOCAL_NUMBER } from '../lib/whatsapp';
 import {
   User,
   GoogleAuthProvider,
@@ -5309,7 +5310,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (!cleanCode) {
       return {
         success: false,
-        error: 'Code already used or invalid. Buy new code on WhatsApp 0788017165',
+        error: `Code already used or invalid. Buy new code on WhatsApp ${WHATSAPP_LOCAL_NUMBER}`,
       };
     }
 
@@ -5351,7 +5352,7 @@ export const MovieProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (!matchedVoucher || matchedVoucher.status === 'used') {
       return {
         success: false,
-        error: 'Code already used or invalid. Buy new code on WhatsApp 0788017165',
+        error: `Code already used or invalid. Buy new code on WhatsApp ${WHATSAPP_LOCAL_NUMBER}`,
       };
     }
 

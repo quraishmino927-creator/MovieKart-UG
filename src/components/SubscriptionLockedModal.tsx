@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useMovieContext } from '../context/MovieContext';
 import { VOUCHER_PLANS } from '../types';
+import { WHATSAPP_BUY_VOUCHER_URL, WHATSAPP_LOCAL_NUMBER } from '../lib/whatsapp';
 
 interface VoucherUnlockPanelProps {
   onUnlocked?: () => void;
@@ -19,9 +20,7 @@ interface VoucherUnlockPanelProps {
   title?: string;
 }
 
-const WHATSAPP_URL =
-  'https://wa.me/256788017165?text=' +
-  encodeURIComponent('Hello MovieKart UG, I want to buy a Voucher Code to unlock watching.');
+const WHATSAPP_URL = WHATSAPP_BUY_VOUCHER_URL;
 
 export const VoucherUnlockPanel: React.FC<VoucherUnlockPanelProps> = ({
   onUnlocked,
@@ -53,7 +52,7 @@ export const VoucherUnlockPanel: React.FC<VoucherUnlockPanelProps> = ({
         }
       } else {
         setErrorMsg(
-          res.error || 'Code already used or invalid. Buy new code on WhatsApp 0788017165'
+          res.error || `Code already used or invalid. Buy new code on WhatsApp ${WHATSAPP_LOCAL_NUMBER}`
         );
       }
     } finally {
@@ -150,7 +149,7 @@ export const VoucherUnlockPanel: React.FC<VoucherUnlockPanelProps> = ({
           className="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#25D366]/20 transition-all active:scale-95"
         >
           <MessageCircle className="w-4 h-4" />
-          <span>Buy Code on WhatsApp: 0788017165</span>
+          <span>Buy Code on WhatsApp: {WHATSAPP_LOCAL_NUMBER}</span>
           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
         </a>
 

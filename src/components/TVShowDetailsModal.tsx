@@ -19,6 +19,7 @@ import {
 import { Episode } from '../types';
 import { sortSeasonsAndEpisodes } from '../lib/episodeSorting';
 import { toGoogleDriveThumbnailUrl } from '../lib/offlineDownloads';
+import { WHATSAPP_DISPLAY_NUMBER, WHATSAPP_URL } from '../lib/whatsapp';
 
 function formatViewCount(views?: number): string {
   const n = Math.max(0, Math.floor(views || 0));
@@ -668,15 +669,15 @@ export const TVShowDetailsModal: React.FC = () => {
           <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <p className="text-xs text-gray-400">
               Need help with <span className="text-gray-200 font-semibold">{show.title}</span>? Contact WhatsApp Support:{' '}
-              <span className="text-[#25D366] font-bold">+256 788 017 165</span>
+              <span className="text-[#25D366] font-bold">{WHATSAPP_DISPLAY_NUMBER}</span>
             </p>
             <a
-              href="https://wa.me/256788017165"
+              href={WHATSAPP_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black text-xs font-extrabold transition-all shadow-md active:scale-95 shrink-0"
             >
-              <span>WhatsApp +256 788 017 165</span>
+              <span>WhatsApp {WHATSAPP_DISPLAY_NUMBER}</span>
             </a>
           </div>
         </div>
