@@ -365,13 +365,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ isForcedGate = false }) 
       {isForcedGate && (
         <div className="relative z-10 text-center pt-6">
           <a
-            href="https://wa.me/256741094332"
+            href="https://wa.me/256788017165"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-2 text-xs font-semibold text-gray-400 hover:text-[#25D366] transition-colors"
           >
             <MessageCircle className="w-4 h-4 text-[#25D366]" />
-            <span>Need help? WhatsApp Support: +256 741 094 332</span>
+            <span>Need help? WhatsApp Support: +256 788 017 165</span>
           </a>
         </div>
       )}

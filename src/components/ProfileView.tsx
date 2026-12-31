@@ -497,7 +497,7 @@ export const ProfileView: React.FC = () => {
                 </h2>
                 <p className="text-xs text-gray-300">
                   3 Days 2,000 | 2 Weeks 6,000 | 1 Month 10,000 — Buy via WhatsApp{' '}
-                  <span className="text-[#25D366] font-bold">0741094332</span>
+                  <span className="text-[#25D366] font-bold">0788017165</span>
                 </p>
               </div>
             </div>
@@ -945,17 +945,17 @@ export const ProfileView: React.FC = () => {
           </h3>
           <p className="text-xs text-gray-400 mt-1">
             Need help with a movie request or playback issue? Chat with us on{' '}
-            <span className="text-[#25D366] font-bold">+256 741 094 332</span>.
+            <span className="text-[#25D366] font-bold">+256 788 017 165</span>.
           </p>
         </div>
 
         <a
-          href="https://wa.me/256741094332"
+          href="https://wa.me/256788017165"
           target="_blank"
           rel="noopener noreferrer"
           className="w-full sm:w-auto px-5 py-2.5 bg-[#25D366] hover:bg-[#1ebe5d] text-black rounded-xl text-xs sm:text-sm font-extrabold transition-all shadow-md flex items-center justify-center gap-2 shrink-0 active:scale-95"
         >
-          <span>Chat +256 741 094 332</span>
+          <span>Chat +256 788 017 165</span>
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
       </section>

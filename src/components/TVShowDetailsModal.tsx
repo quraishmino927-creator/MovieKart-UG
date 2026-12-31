@@ -668,15 +668,15 @@ export const TVShowDetailsModal: React.FC = () => {
           <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <p className="text-xs text-gray-400">
               Need help with <span className="text-gray-200 font-semibold">{show.title}</span>? Contact WhatsApp Support:{' '}
-              <span className="text-[#25D366] font-bold">+256 741 094 332</span>
+              <span className="text-[#25D366] font-bold">+256 788 017 165</span>
             </p>
             <a
-              href="https://wa.me/256741094332"
+              href="https://wa.me/256788017165"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-black text-xs font-extrabold transition-all shadow-md active:scale-95 shrink-0"
             >
-              <span>WhatsApp +256 741 094 332</span>
+              <span>WhatsApp +256 788 017 165</span>
             </a>
           </div>
         </div>
